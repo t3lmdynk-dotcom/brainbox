@@ -9,34 +9,12 @@ import {
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup,
-  signInWithRedirect, getRedirectResult,
+  signInWithRedirect, getRedirectResult, setPersistence, browserLocalPersistence,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut
 } from 'firebase/auth';
 import {
   getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, setDoc, query, where, onSnapshot, serverTimestamp
 } from 'firebase/firestore';
-
-class AppErrorBoundary extends React.Component {
-  constructor(props) {
-    super(props);
-    this.state = { hasError: false, errorMsg: '' };
-  }
-  static getDerivedStateFromError(error) {
-    return { hasError: true, errorMsg: error?.message || 'Unexpected UI Error' };
-  }
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div style={{ minHeight: '100vh', background: '#070707', color: '#FFE066', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 24, textAlign: 'center', fontFamily: 'sans-serif' }}>
-          <h2 style={{ fontSize: 20, fontWeight: 900, marginBottom: 8 }}>BrainBox Recovery</h2>
-          <p style={{ fontSize: 13, color: '#ccc', marginBottom: 16 }}>{this.state.errorMsg}</p>
-          <button onClick={() => window.location.reload()} style={{ padding: '12px 24px', borderRadius: 14, background: '#F5B82E', color: '#000', fontWeight: 900, border: 'none' }}>Reload App</button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 const firebaseConfig = {
   apiKey: "AIzaSyBHnevCzykFzsone7v1fwiPcFNTpMEk05A",
@@ -55,6 +33,7 @@ let db = null;
 try {
   const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
   auth = getAuth(app);
+  setPersistence(auth, browserLocalPersistence).catch(() => {});
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
   db = getFirestore(app);
@@ -73,6 +52,7 @@ const TRANSLATIONS = {
     tapToRecord: 'اضغط للتسجيل',
     stopAndAnalyze: 'إيقاف وتحليل الصوت...',
     quickInputPlaceholder: 'اكتب فكرتك (مثال: اجتماع مع أحمد 4 عصراً)...',
+    listening: 'جاري الاستماع:',
     detectedAppt: 'موعد / زيارة',
     detectedTask: 'مهمة / متابعة',
     detectedNote: 'ملاحظة سريعة',
@@ -115,7 +95,7 @@ const TRANSLATIONS = {
     alarmSnooze: 'غفوة 5 دقائق',
     alarmMute: 'كتم الصوت',
     alarmUnmute: 'تشغيل الصوت',
-    searchPlaceholder: 'بحث في المهام والمواعيد والعملاء...',
+    searchPlaceholder: 'بحث في المهام والمواعيد...',
     visitOutcomeLabel: 'نتيجة الزيارة / المتابعة:',
   },
   en: {
@@ -128,6 +108,7 @@ const TRANSLATIONS = {
     tapToRecord: 'Tap to Record',
     stopAndAnalyze: 'Stop & Analyze Voice...',
     quickInputPlaceholder: 'Type idea (e.g., Meeting with Ahmed at 4 PM)...',
+    listening: 'Listening:',
     detectedAppt: 'Appointment / Visit',
     detectedTask: 'Task / Follow-up',
     detectedNote: 'Quick Note',
@@ -170,39 +151,39 @@ const TRANSLATIONS = {
     alarmSnooze: 'Snooze 5 Mins',
     alarmMute: 'Mute Ring',
     alarmUnmute: 'Unmute Ring',
-    searchPlaceholder: 'Search tasks, events & clients...',
+    searchPlaceholder: 'Search tasks & events...',
     visitOutcomeLabel: 'Visit / Follow-up Outcome:',
   }
 };
 
 const CITY_PRAYER_TIMES = {
   'Cairo, Egypt': [
-    { nameAr: 'الفجر', nameEn: 'Fajr', time24: '05:06', mins: 306 },
-    { nameAr: 'الظهر', nameEn: 'Dhuhr', time24: '11:46', mins: 706 },
-    { nameAr: 'العصر', nameEn: 'Asr', time24: '14:36', mins: 876 },
-    { nameAr: 'المغرب', nameEn: 'Maghrib', time24: '16:56', mins: 1016 },
-    { nameAr: 'العشاء', nameEn: 'Isha', time24: '18:19', mins: 1099 },
+    { nameAr: 'الفجر', nameEn: 'Fajr', mins: 306 },
+    { nameAr: 'الظهر', nameEn: 'Dhuhr', mins: 706 },
+    { nameAr: 'العصر', nameEn: 'Asr', mins: 876 },
+    { nameAr: 'المغرب', nameEn: 'Maghrib', mins: 1016 },
+    { nameAr: 'العشاء', nameEn: 'Isha', mins: 1099 },
   ],
   'Ismailia, Egypt': [
-    { nameAr: 'الفجر', nameEn: 'Fajr', time24: '05:02', mins: 302 },
-    { nameAr: 'الظهر', nameEn: 'Dhuhr', time24: '11:42', mins: 702 },
-    { nameAr: 'العصر', nameEn: 'Asr', time24: '14:32', mins: 872 },
-    { nameAr: 'المغرب', nameEn: 'Maghrib', time24: '16:52', mins: 1012 },
-    { nameAr: 'العشاء', nameEn: 'Isha', time24: '18:15', mins: 1095 },
+    { nameAr: 'الفجر', nameEn: 'Fajr', mins: 302 },
+    { nameAr: 'الظهر', nameEn: 'Dhuhr', mins: 702 },
+    { nameAr: 'العصر', nameEn: 'Asr', mins: 872 },
+    { nameAr: 'المغرب', nameEn: 'Maghrib', mins: 1012 },
+    { nameAr: 'العشاء', nameEn: 'Isha', mins: 1095 },
   ],
   'Riyadh, KSA': [
-    { nameAr: 'الفجر', nameEn: 'Fajr', time24: '05:01', mins: 301 },
-    { nameAr: 'الظهر', nameEn: 'Dhuhr', time24: '11:44', mins: 704 },
-    { nameAr: 'العصر', nameEn: 'Asr', time24: '14:43', mins: 883 },
-    { nameAr: 'المغرب', nameEn: 'Maghrib', time24: '17:04', mins: 1024 },
-    { nameAr: 'العشاء', nameEn: 'Isha', time24: '18:34', mins: 1114 },
+    { nameAr: 'الفجر', nameEn: 'Fajr', mins: 301 },
+    { nameAr: 'الظهر', nameEn: 'Dhuhr', mins: 704 },
+    { nameAr: 'العصر', nameEn: 'Asr', mins: 883 },
+    { nameAr: 'المغرب', nameEn: 'Maghrib', mins: 1024 },
+    { nameAr: 'العشاء', nameEn: 'Isha', mins: 1114 },
   ],
   'Dubai, UAE': [
-    { nameAr: 'الفجر', nameEn: 'Fajr', time24: '05:27', mins: 327 },
-    { nameAr: 'الظهر', nameEn: 'Dhuhr', time24: '12:11', mins: 731 },
-    { nameAr: 'العصر', nameEn: 'Asr', time24: '15:11', mins: 911 },
-    { nameAr: 'المغرب', nameEn: 'Maghrib', time24: '17:32', mins: 1052 },
-    { nameAr: 'العشاء', nameEn: 'Isha', time24: '18:49', mins: 1129 },
+    { nameAr: 'الفجر', nameEn: 'Fajr', mins: 327 },
+    { nameAr: 'الظهر', nameEn: 'Dhuhr', mins: 731 },
+    { nameAr: 'العصر', nameEn: 'Asr', mins: 911 },
+    { nameAr: 'المغرب', nameEn: 'Maghrib', mins: 1052 },
+    { nameAr: 'العشاء', nameEn: 'Isha', mins: 1129 },
   ]
 };
 
@@ -225,7 +206,7 @@ const BrainBoxLogoSvg = ({ className = "w-10 h-10" }) => (
   </svg>
 );
 
-function MainApp() {
+export default function App() {
   const [lang, setLang] = useState('ar');
   const [theme, setTheme] = useState('light');
   const isDark = theme === 'dark';
@@ -234,6 +215,7 @@ function MainApp() {
   const [activeTab, setActiveTab] = useState('home');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState(null);
+  const explicitSignOutRef = useRef(false);
 
   const [tasks, setTasks] = useState([]);
   const [notes, setNotes] = useState([]);
@@ -273,6 +255,8 @@ function MainApp() {
   const triggeredAlertsRef = useRef(new Set());
 
   const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [transcript, setTranscript] = useState('');
   const transcriptRef = useRef('');
   const [manualPrompt, setManualPrompt] = useState('');
   const [aiPreview, setAiPreview] = useState(null);
@@ -292,9 +276,10 @@ function MainApp() {
   const [newTaskImportant, setNewTaskImportant] = useState(false);
   const [newApptTitle, setNewApptTitle] = useState('');
   const [newApptTime24, setNewApptTime24] = useState('10:00');
-  const [newApptLocation, setNewApptLocation] = useState('مقر العميل');
+  const [newApptLocation, setNewApptLocation] = useState('Headquarters');
 
   const recognitionRef = useRef(null);
+  const timerRef = useRef(null);
 
   const showNotification = (msg) => {
     setToast(msg);
@@ -311,22 +296,56 @@ function MainApp() {
       setAuthReady(true);
       return;
     }
-    const fallbackTimer = setTimeout(() => setAuthReady(true), 2500);
-    getRedirectResult(auth).catch((err) => {
-      if (err?.code === 'auth/unauthorized-domain') {
-        setUnauthorizedDomain(window.location.hostname);
-      } else if (err?.message) {
-        setAuthError(err.message);
+
+    let isMounted = true;
+
+    const initAuth = async () => {
+      try {
+        const res = await getRedirectResult(auth);
+        if (res?.user && isMounted) {
+          explicitSignOutRef.current = false;
+          setUser(res.user);
+          setAuthReady(true);
+          setAuthLoading(false);
+        }
+      } catch (err) {
+        if (!isMounted) return;
+        if (err?.code === 'auth/unauthorized-domain') {
+          setUnauthorizedDomain(window.location.hostname);
+        } else if (err?.message) {
+          setAuthError(err.message);
+        }
+      }
+    };
+
+    initAuth();
+
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      if (!isMounted) return;
+      if (currentUser) {
+        explicitSignOutRef.current = false;
+        setUser(currentUser);
+        setAuthReady(true);
+        setAuthLoading(false);
+      } else if (explicitSignOutRef.current) {
+        setUser(null);
+        setAuthReady(true);
+        setAuthLoading(false);
+      } else {
+        setTimeout(() => {
+          if (isMounted) {
+            setUser(auth.currentUser || null);
+            setAuthReady(true);
+            setAuthLoading(false);
+          }
+        }, 900);
       }
     });
 
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      clearTimeout(fallbackTimer);
-      setUser(currentUser);
-      setAuthReady(true);
-      setAuthLoading(false);
-    });
-    return () => { clearTimeout(fallbackTimer); unsub(); };
+    return () => {
+      isMounted = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -402,13 +421,14 @@ function MainApp() {
     setAuthError('');
     setUnauthorizedDomain('');
     setAuthLoading(true);
-    const isStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
+    explicitSignOutRef.current = false;
     try {
-      if (isStandalone) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
+      await setPersistence(auth, browserLocalPersistence);
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result?.user) {
+        setUser(result.user);
+        setAuthReady(true);
       }
-      await signInWithPopup(auth, googleProvider);
       setAuthLoading(false);
     } catch (err) {
       if (err?.code === 'auth/unauthorized-domain') {
@@ -416,7 +436,11 @@ function MainApp() {
         setAuthLoading(false);
         return;
       }
-      if (err?.code === 'auth/popup-blocked' || err?.code === 'auth/operation-not-supported-in-this-environment') {
+      if (
+        err?.code === 'auth/popup-blocked' ||
+        err?.code === 'auth/popup-closed-by-user' ||
+        err?.code === 'auth/operation-not-supported-in-this-environment'
+      ) {
         try {
           await signInWithRedirect(auth, googleProvider);
           return;
@@ -435,7 +459,9 @@ function MainApp() {
     if (!auth || !email || !password) return;
     setAuthError('');
     setAuthLoading(true);
+    explicitSignOutRef.current = false;
     try {
+      await setPersistence(auth, browserLocalPersistence);
       if (isSignUpMode) {
         await createUserWithEmailAndPassword(auth, email.trim(), password);
       } else {
@@ -445,6 +471,15 @@ function MainApp() {
       setAuthError(err.message);
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleFullSignOut = async () => {
+    explicitSignOutRef.current = true;
+    setShowDrawer(false);
+    setUser(null);
+    if (auth) {
+      try { await signOut(auth); } catch (e) {}
     }
   };
 
@@ -569,7 +604,7 @@ function MainApp() {
     const snoozed = activeAlarm;
     stopAlarmSound();
     setActiveAlarm(null);
-    showNotification('⏰ تم تأجيل المنبه 5 دقائق');
+    showNotification(lang === 'ar' ? '⏰ تم تأجيل المنبه 5 دقائق' : '⏰ Snoozed for 5 minutes');
     setTimeout(() => { if (snoozed) triggerFullScreenAlarm(snoozed); }, 5 * 60 * 1000);
   };
 
@@ -631,11 +666,26 @@ function MainApp() {
     });
   };
 
+  const stopAndFinalizeVoice = () => {
+    setIsRecording(false);
+    clearInterval(timerRef.current);
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch (e) {}
+    }
+    const finalText = transcriptRef.current.trim();
+    if (finalText) {
+      if (!isUnlimitedVip) saveUserField({ voiceCredits: Math.max(0, voiceCredits - 1) });
+      parseCommandWithAI(finalText);
+      transcriptRef.current = '';
+      setTranscript('');
+    } else {
+      showNotification(lang === 'ar' ? 'لم يُلتقط صوت واضح — تأكد من إذن المايك أو اكتب بالأسفل' : 'No speech detected — check mic permission or type below');
+    }
+  };
+
   const toggleRecording = () => {
     if (isRecording) {
-      setIsRecording(false);
-      if (recognitionRef.current) try { recognitionRef.current.stop(); } catch (e) {}
-      if (transcriptRef.current.trim()) parseCommandWithAI(transcriptRef.current);
+      stopAndFinalizeVoice();
       return;
     }
     if (!isUnlimitedVip && voiceCredits <= 0) {
@@ -644,29 +694,69 @@ function MainApp() {
     }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showNotification(lang === 'ar' ? 'اكتب فكرتك بالأسفل' : 'Type your command below');
+      showNotification(lang === 'ar' ? 'المتصفح الحالي لا يدعم التسجيل المباشر — اكتب بالأسفل' : 'Speech recognition unsupported — type below');
       return;
     }
+
     transcriptRef.current = '';
+    setTranscript('');
+    setAiPreview(null);
     setIsRecording(true);
-    const recognition = new SpeechRecognition();
-    recognition.lang = lang === 'ar' ? 'ar-EG' : 'en-US';
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      let fullText = '';
-      for (let i = 0; i < event.results.length; i++) fullText += event.results[i][0].transcript + ' ';
-      transcriptRef.current = fullText.trim();
-    };
-    recognition.onend = () => {
+    setRecordingSeconds(0);
+
+    timerRef.current = setInterval(() => {
+      setRecordingSeconds((prev) => {
+        if (prev >= 10) {
+          stopAndFinalizeVoice();
+          return 10;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = lang === 'ar' ? 'ar-EG' : 'en-US';
+      recognition.continuous = false;
+      recognition.interimResults = true;
+
+      recognition.onresult = (event) => {
+        let fullText = '';
+        for (let i = 0; i < event.results.length; i++) {
+          fullText += event.results[i][0].transcript + ' ';
+        }
+        const cleaned = fullText.trim();
+        transcriptRef.current = cleaned;
+        setTranscript(cleaned);
+      };
+
+      recognition.onerror = (event) => {
+        setIsRecording(false);
+        clearInterval(timerRef.current);
+        if (event.error === 'not-allowed') {
+          showNotification(lang === 'ar' ? '⚠️ يرجى السماح بإذن الميكروفون من إعدادات المتصفح' : '⚠️ Please allow microphone access');
+        }
+      };
+
+      recognition.onend = () => {
+        setIsRecording(false);
+        clearInterval(timerRef.current);
+        const captured = transcriptRef.current.trim();
+        if (captured) {
+          if (!isUnlimitedVip) saveUserField({ voiceCredits: Math.max(0, voiceCredits - 1) });
+          parseCommandWithAI(captured);
+          transcriptRef.current = '';
+          setTranscript('');
+        }
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (e) {
       setIsRecording(false);
-      if (transcriptRef.current.trim()) {
-        if (!isUnlimitedVip) saveUserField({ voiceCredits: Math.max(0, voiceCredits - 1) });
-        parseCommandWithAI(transcriptRef.current);
-      }
-    };
-    recognitionRef.current = recognition;
-    try { recognition.start(); } catch (e) { setIsRecording(false); }
+      clearInterval(timerRef.current);
+      showNotification(lang === 'ar' ? 'تعذّر فتح الميكروفون — استخدم الكتابة السريعة بالأسفل' : 'Mic unavailable — use quick input below');
+    }
   };
 
   const checkPrayerOverlap = (time24) => {
@@ -727,6 +817,7 @@ function MainApp() {
       setActiveTab('tasks');
     }
     setAiPreview(null);
+    setTranscript('');
     showNotification('✅ تم الحفظ');
   };
 
@@ -808,11 +899,6 @@ function MainApp() {
     if (taskFilter === 'today') return (tk.dateLabel === 'اليوم' || tk.dateLabel === 'Today') && !tk.completed;
     if (taskFilter === 'important') return tk.important && !tk.completed;
     if (taskFilter === 'completed') return tk.completed;
-    return true;
-  });
-
-  const visibleAppointments = appointments.filter(a => {
-    if (searchQuery && !a.title?.toLowerCase().includes(searchQuery.toLowerCase())) return false;
     return true;
   });
 
@@ -944,7 +1030,7 @@ function MainApp() {
                 <button onClick={() => { setShowDrawer(false); setShowSettingsModal(true); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><Settings className="w-5 h-5 text-[#D99B1E]" /><span>{t.settingsTitle}</span></button>
               </div>
             </div>
-            <button onClick={() => signOut(auth)} className="w-full py-3 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-500 font-extrabold text-sm flex items-center justify-center gap-2">
+            <button onClick={handleFullSignOut} className="w-full py-3 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-500 font-extrabold text-sm flex items-center justify-center gap-2">
               <LogOut className="w-4 h-4" /><span>{t.signOutBtn}</span>
             </button>
           </div>
@@ -980,12 +1066,25 @@ function MainApp() {
             <h1 className="text-4xl font-black mb-2">{t.speakNow}</h1>
             <p className={`text-sm whitespace-pre-line mb-5 ${subText}`}>{t.speakSub}</p>
 
-            <button onClick={toggleRecording} className="w-36 h-36 rounded-full flex items-center justify-center border-4 border-[#F5B82E] shadow-[0_0_40px_rgba(245,184,46,0.5)]">
-              {isRecording ? <Square className="w-12 h-12 text-[#F5B82E]" /> : <Mic className="w-20 h-20 text-[#D99B1E]" />}
+            <button onClick={toggleRecording} className={`w-36 h-36 rounded-full flex items-center justify-center border-4 border-[#F5B82E] transition-all ${isRecording ? 'scale-105 shadow-[0_0_60px_rgba(245,184,46,0.9)]' : 'shadow-[0_0_40px_rgba(245,184,46,0.5)]'}`}>
+              {isRecording ? (
+                <div className="flex flex-col items-center">
+                  <Square className="w-12 h-12 text-[#F5B82E]" />
+                  <span className="text-xs font-black text-[#F5B82E] mt-1">{10 - recordingSeconds}s</span>
+                </div>
+              ) : (
+                <Mic className="w-20 h-20 text-[#D99B1E]" />
+              )}
             </button>
             <button onClick={toggleRecording} className={`mt-4 px-8 py-2.5 rounded-full border border-[#F5B82E]/70 font-bold text-sm ${isDark ? 'bg-[#12100B] text-white' : 'bg-white text-[#1A160E]'}`}>
               {isRecording ? t.stopAndAnalyze : t.tapToRecord}
             </button>
+
+            {transcript && (
+              <div className="mt-3 px-4 py-2 rounded-xl bg-[#F5B82E]/15 border border-[#F5B82E]/40 text-xs font-bold text-[#D99B1E]">
+                {t.listening} "{transcript}"
+              </div>
+            )}
 
             <button onClick={() => setShowPlansModal(true)} className="mt-2.5 text-[11px] font-bold text-[#D99B1E] hover:underline">
               {isUnlimitedVip ? `👑 ${activePlanName} • مفتوح ∞` : `${voiceCredits} فويس متبقي`}
@@ -1051,7 +1150,7 @@ function MainApp() {
           <main className="flex-1 flex flex-col">
             <div className="text-center mb-3"><h1 className="text-3xl font-black">{t.apptsTitle}</h1></div>
             <div className="space-y-3 flex-1 overflow-y-auto pb-16">
-              {visibleAppointments.map(appt => (
+              {appointments.map(appt => (
                 <div key={appt.id} className={`p-3.5 rounded-2xl border ${cardSurface}`}>
                   <div className="flex items-center justify-between">
                     <div><h3 className="font-bold text-sm">{appt.title}</h3><p className={`text-xs ${subText}`}>{appt.location}</p></div>
@@ -1096,7 +1195,7 @@ function MainApp() {
         </nav>
       </div>
 
-      {/* لوحة تحكم الأدمن (اسم اليوزر + زرار إشعارات، تحت + 100 - ، وتحت إرسال هدية) */}
+      {/* لوحة تحكم الأدمن */}
       {showAdminModal && isAdminUser && (
         <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
           <div className={`w-full max-w-sm border-2 border-[#F5B82E] rounded-3xl p-5 max-h-[88vh] overflow-y-auto ${modalBg}`}>
@@ -1171,7 +1270,7 @@ function MainApp() {
         </div>
       )}
 
-      {/* نافذة الباقات (تفعيل تلقائي فوري بعد الدفع) */}
+      {/* نافذة الباقات */}
       {showPlansModal && (
         <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
           <div className={`w-full max-w-sm border-2 border-[#F5B82E] rounded-3xl p-5 max-h-[88vh] overflow-y-auto ${modalBg}`}>
@@ -1347,13 +1446,5 @@ function MainApp() {
         </div>
       )}
     </div>
-  );
-}
-
-export default function App() {
-  return (
-    <AppErrorBoundary>
-      <MainApp />
-    </AppErrorBoundary>
   );
 }
