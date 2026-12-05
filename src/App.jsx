@@ -1,20 +1,42 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Mic, Square, CheckSquare, Calendar as CalendarIcon, BarChart3, Home,
+  Mic, Square, CheckSquare, Calendar, BarChart3, Home,
   Menu, UserCheck, Plus, ChevronRight,
-  Sparkles, X, LogOut, Crown, Send,
+  X, LogOut, Crown, Send,
   Bell, BellOff, BellRing,
   Settings, Trash2, Check, Search, ClipboardCheck
 } from 'lucide-react';
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup,
-  signInWithRedirect, getRedirectResult, setPersistence, browserLocalPersistence,
+  signInWithRedirect, getRedirectResult,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut
 } from 'firebase/auth';
 import {
   getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, setDoc, query, where, onSnapshot, serverTimestamp
 } from 'firebase/firestore';
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMsg: error?.message || 'Unexpected UI Error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ minHeight: '100vh', background: '#070707', color: '#FFE066', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 24, textAlign: 'center', fontFamily: 'sans-serif' }}>
+          <h2 style={{ fontSize: 20, fontWeight: 900, marginBottom: 8 }}>BrainBox Recovery</h2>
+          <p style={{ fontSize: 13, color: '#ccc', marginBottom: 16 }}>{this.state.errorMsg}</p>
+          <button onClick={() => window.location.reload()} style={{ padding: '12px 24px', borderRadius: 14, background: '#F5B82E', color: '#000', fontWeight: 900, border: 'none' }}>Reload App</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const firebaseConfig = {
   apiKey: "AIzaSyBHnevCzykFzsone7v1fwiPcFNTpMEk05A",
@@ -33,7 +55,6 @@ let db = null;
 try {
   const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
   auth = getAuth(app);
-  setPersistence(auth, browserLocalPersistence).catch(() => {});
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
   db = getFirestore(app);
@@ -204,7 +225,7 @@ const BrainBoxLogoSvg = ({ className = "w-10 h-10" }) => (
   </svg>
 );
 
-export default function App() {
+function MainApp() {
   const [lang, setLang] = useState('ar');
   const [theme, setTheme] = useState('light');
   const isDark = theme === 'dark';
@@ -290,6 +311,7 @@ export default function App() {
       setAuthReady(true);
       return;
     }
+    const fallbackTimer = setTimeout(() => setAuthReady(true), 2500);
     getRedirectResult(auth).catch((err) => {
       if (err?.code === 'auth/unauthorized-domain') {
         setUnauthorizedDomain(window.location.hostname);
@@ -299,11 +321,12 @@ export default function App() {
     });
 
     const unsub = onAuthStateChanged(auth, (currentUser) => {
+      clearTimeout(fallbackTimer);
       setUser(currentUser);
       setAuthReady(true);
       setAuthLoading(false);
     });
-    return () => unsub();
+    return () => { clearTimeout(fallbackTimer); unsub(); };
   }, []);
 
   useEffect(() => {
@@ -916,7 +939,7 @@ export default function App() {
                   </button>
                 )}
                 <button onClick={() => { setActiveTab('tasks'); setShowDrawer(false); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><CheckSquare className="w-5 h-5 text-[#D99B1E]" /><span>{t.navTasks}</span></button>
-                <button onClick={() => { setActiveTab('appointments'); setShowDrawer(false); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><CalendarIcon className="w-5 h-5 text-[#D99B1E]" /><span>{t.navAppts}</span></button>
+                <button onClick={() => { setActiveTab('appointments'); setShowDrawer(false); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><Calendar className="w-5 h-5 text-[#D99B1E]" /><span>{t.navAppts}</span></button>
                 <button onClick={() => { setShowDrawer(false); setShowPlansModal(true); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><UserCheck className="w-5 h-5 text-[#D99B1E]" /><span>{t.accountTitle}</span></button>
                 <button onClick={() => { setShowDrawer(false); setShowSettingsModal(true); }} className="w-full flex items-center gap-3 p-3.5 rounded-2xl"><Settings className="w-5 h-5 text-[#D99B1E]" /><span>{t.settingsTitle}</span></button>
               </div>
@@ -1062,7 +1085,7 @@ export default function App() {
           {[
             { id: 'home', label: t.navHome, IconComp: Home },
             { id: 'tasks', label: t.navTasks, IconComp: CheckSquare },
-            { id: 'appointments', label: t.navAppts, IconComp: CalendarIcon },
+            { id: 'appointments', label: t.navAppts, IconComp: Calendar },
             { id: 'analytics', label: t.navAnalytics, IconComp: BarChart3 },
           ].map(({ id, label, IconComp }) => (
             <button key={id} onClick={() => setActiveTab(id)} className={`flex flex-col items-center py-1.5 px-3 rounded-2xl ${activeTab === id ? 'bg-[#F5B82E]/20 border-b-2 border-[#F5B82E] text-[#D99B1E]' : subText}`}>
@@ -1324,5 +1347,13 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <MainApp />
+    </AppErrorBoundary>
   );
 }
