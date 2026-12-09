@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "BrainBox V2",
+    "slug": "brainbox-v2",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "backgroundColor": "#070707"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.brainbox.v2",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "يحتاج BrainBox إلى الميكروفون لتسجيل مهامك ومواعيدك صوتياً.",
+        "NSSpeechRecognitionUsageDescription": "يستخدم BrainBox التعرف الصوتي لتحويل كلامك إلى مهام ومواعيد."
+      }
+    },
+    "android": {
+      "package": "com.brainbox.v2",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#070707"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.VIBRATE",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.WAKE_LOCK"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#F5B82E"
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "السماح لـ BrainBox باستخدام الميكروفون للأوامر الصوتية",
+          "speechRecognitionPermission": "السماح لـ BrainBox بالتعرف على الصوت"
+        }
+      ]
+    ]
+  }
+}
