@@ -1,10 +1,15 @@
 {
   "expo": {
     "name": "BrainBox V2",
-    "slug": "brainbox-v2",
+    "slug": "brainbox-cfjou13i1ccmqurszylv",
     "version": "2.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
+    "extra": {
+      "eas": {
+        "projectId": "61b362c1-9642-405f-a899-0b0869eca6b4"
+      }
+    },
     "splash": {
       "backgroundColor": "#070707"
     },
