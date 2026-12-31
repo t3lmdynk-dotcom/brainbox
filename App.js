@@ -6,8 +6,7 @@ import {
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
+import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import Constants from 'expo-constants';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
@@ -23,8 +22,6 @@ import {
 } from 'firebase/firestore';
 
 I18nManager.allowRTL(true);
-WebBrowser.maybeCompleteAuthSession();
-
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
@@ -49,9 +46,11 @@ const ADMIN_EMAIL = 't3lmdynk@gmail.com';
 const GOLD = '#F5B82E';
 const GOLD_DARK = '#D99B1E';
 const extra = (Constants.expoConfig && Constants.expoConfig.extra) || {};
-const GOOGLE_ANDROID_CLIENT_ID = extra.googleAndroidClientId || '';
 const GOOGLE_WEB_CLIENT_ID = extra.googleWebClientId || '';
-const GOOGLE_CONFIGURED = Boolean(GOOGLE_ANDROID_CLIENT_ID || GOOGLE_WEB_CLIENT_ID);
+const GOOGLE_CONFIGURED = Boolean(GOOGLE_WEB_CLIENT_ID);
+if (GOOGLE_CONFIGURED) {
+  GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID, offlineAccess: false });
+}
 
 function LogoName({ size = 34, fontSize = 20 }) {
   return (
@@ -110,27 +109,6 @@ function App() {
   const [manualText, setManualText] = useState('');
   const [aiPreview, setAiPreview] = useState(null);
   const [notice, setNotice] = useState('');
-
-  const [googleRequest, googleResponse, googlePrompt] = Google.useIdTokenAuthRequest({
-    androidClientId: GOOGLE_ANDROID_CLIENT_ID || 'GOOGLE_CLIENT_ID_NOT_CONFIGURED',
-    webClientId: GOOGLE_WEB_CLIENT_ID || 'GOOGLE_CLIENT_ID_NOT_CONFIGURED',
-    redirectUri: 'https://auth.expo.io/@capslock1110s-team/brainbox-cfjou13i1ccmqurszylv',
-  });
-
-  useEffect(() => {
-    if (!googleResponse) return;
-    if (googleResponse.type === 'success') {
-      const idToken = googleResponse.params && googleResponse.params.id_token;
-      if (idToken) {
-        const credential = GoogleAuthProvider.credential(idToken);
-        signInWithCredential(auth, credential).catch((e) => setAuthError(arabicAuthError(e)));
-      } else {
-        setAuthError('دخول جوجل ما كملش، حاول تاني.');
-      }
-    } else if (googleResponse.type === 'error') {
-      setAuthError('دخول جوجل ما كملش، حاول تاني.');
-    }
-  }, [googleResponse]);
 
   useSpeechRecognitionEvent('result', (event) => {
     const text = event.results[0]?.transcript || '';
@@ -220,7 +198,22 @@ function App() {
       setAuthError('دخول جوجل لسه محتاج إعداد من الإدارة، ادخل بالإيميل دلوقتي.');
       return;
     }
-    try { await googlePrompt(); } catch (e) { setAuthError('دخول جوجل ما كملش، حاول تاني.'); }
+    try {
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      const result = await GoogleSignin.signIn();
+      const idToken = result?.idToken || result?.data?.idToken;
+      if (!idToken) throw new Error('missing-id-token');
+      const credential = GoogleAuthProvider.credential(idToken);
+      await signInWithCredential(auth, credential);
+    } catch (e) {
+      if (e?.code === statusCodes.SIGN_IN_CANCELLED) return;
+      if (e?.code === statusCodes.IN_PROGRESS) return;
+      if (e?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+        setAuthError('خدمات جوجل بلاي مش متاحة على الجهاز ده، ادخل بالإيميل.');
+        return;
+      }
+      setAuthError(e?.code && String(e.code).startsWith('auth/') ? arabicAuthError(e) : 'دخول جوجل ما كملش، حاول تاني.');
+    }
   };
 
   const handleForgotPassword = async () => {

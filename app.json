@@ -3,7 +3,7 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.0.4",
+    "version": "2.0.5",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
@@ -28,7 +28,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 5,
+      "versionCode": 6,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
@@ -55,7 +55,8 @@
           "microphonePermission": "السماح لـ BrainBox باستخدام الميكروفون للأوامر الصوتية",
           "speechRecognitionPermission": "السماح لـ BrainBox بالتعرف على الصوت"
         }
-      ]
+      ],
+      "@react-native-google-signin/google-signin"
     ],
     "icon": "./assets/icon.png",
     "scheme": "brainbox"
