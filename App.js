@@ -8,6 +8,7 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import Constants from 'expo-constants';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -54,7 +55,7 @@ if (GOOGLE_CONFIGURED) {
 
 function LogoName({ size = 34, fontSize = 20 }) {
   return (
-    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <Image source={require('./assets/icon.png')} style={{ width: size, height: size, borderRadius: size / 2 }} />
       <Text style={{ fontSize, fontWeight: '900' }}>
         <Text style={{ color: '#FFFFFF' }}>Brain</Text>
@@ -63,6 +64,110 @@ function LogoName({ size = 34, fontSize = 20 }) {
     </View>
   );
 }
+
+
+const STRINGS = {
+  ar: {
+    slogan: 'اتكلم وإحنا نفكّرك', loginSub: 'مساعدك الصوتي لتنظيم مهامك ومواعيدك',
+    email: 'البريد الإلكتروني', password: 'كلمة المرور',
+    signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب جديد', or: 'أو',
+    google: 'المتابعة باستخدام Google', forgot: 'نسيت كلمة المرور؟',
+    haveAccount: 'لديك حساب؟ ', newUser: 'مستخدم جديد؟ ',
+    doSignIn: 'سجل دخول', doSignUp: 'أنشئ حساب',
+    home: 'الرئيسية', tasks: 'مهامي', appointments: 'مواعيدي', analysis: 'تحليل الأداء',
+    account: 'الحساب والباقات', settings: 'الإعدادات', speakNow: 'تحدث الآن',
+    summary: (a, t) => `لديك ${a} مواعيد اليوم • ${t} مهام متبقية`,
+    hint1: 'سجل فكرتك أو نتيجة زيارتك خلال 10 ثوانٍ',
+    hint2: 'وسنحوّلها إلى مهمة أو موعد أو متابعة عميل',
+    tapRecord: 'اضغط للتسجيل', listening: 'بيسمعك... اضغط للإيقاف',
+    open: 'مفتوح', appointment: 'موعد', task: 'مهمة', title: 'العنوان',
+    timePh: 'الوقت 17:30', cancel: 'إلغاء', confirmSave: 'تأكيد وحفظ',
+    writeIdea: 'اكتب فكرتك (مثال: فكرني كمان ساعة عندي متابعة)',
+    searchTask: 'ابحث عن مهمة أو ملاحظة...',
+    all: 'الكل', today: 'اليوم', important: 'مهم', done: 'منجز', notes: 'ملاحظات',
+    noTasks: 'لا توجد مهام هنا بعد.', noAppointments: 'لا توجد مواعيد بعد.',
+    tomorrow: 'بكرة', dayAfter: 'بعد بكرة', inDays: (n) => `بعد ${n} أيام`, todayWord: 'النهاردة',
+    am: 'صباحًا', pm: 'مساءً',
+    completionRate: 'معدل الإنجاز', apptVisit: 'موعد / زيارة',
+    remainingTasks: 'مهام متبقية', completedTasks: 'مهام مكتملة', todayAppts: 'مواعيد اليوم',
+    currentPlan: 'الباقة الحالية', basic: 'الأساسية', voiceBalance: 'رصيد الفويس',
+    unlimited: 'غير محدود',
+    plansSoon: 'الباقات المدفوعة هتتفعّل قريبًا، وحسابك الحالي شغال زي ما هو.',
+    appLanguage: 'لغة التطبيق', appTheme: 'مظهر التطبيق',
+    darkMode: 'وضع ليلي (Black & Gold)', lightMode: 'وضع نهاري (Ivory & Gold)',
+    notifications: 'التنبيهات', apptNotifs: 'تنبيهات المواعيد',
+    prayer: 'أوقات الصلاة والتنبيه',
+    hello: 'أهلاً', manageUsers: 'إدارة المستخدمين', logout: 'تسجيل خروج',
+    giftMsg: (n) => `مبروك! جالك ${n} فويس هدية إضافية من التطبيق 🎉`,
+    claimGift: 'استلام الهدية ✨', token: 'توكن', sendGift: 'إرسال هدية',
+    notifBody: (time) => `موعدك الآن (${time})`,
+    errWrong: 'الإيميل أو كلمة المرور غلط، راجعهم وحاول تاني.',
+    errInUse: 'الإيميل ده مسجل قبل كده، سجل دخول بدل إنشاء حساب.',
+    errWeak: 'كلمة المرور ضعيفة، خليها 6 حروف أو أكتر.',
+    errInvalidEmail: 'صيغة الإيميل مش صح.',
+    errNetwork: 'مشكلة في الاتصال بالإنترنت، حاول تاني.',
+    errTooMany: 'محاولات كتير، استنى شوية وحاول تاني.',
+    errDiffCred: 'الحساب ده مسجل بطريقة دخول تانية، ادخل بالإيميل وكلمة المرور.',
+    errGeneric: 'حصلت مشكلة، حاول تاني.',
+    googleNotSetup: 'دخول جوجل لسه محتاج إعداد من الإدارة، ادخل بالإيميل دلوقتي.',
+    playServices: 'خدمات جوجل بلاي مش متاحة على الجهاز ده، ادخل بالإيميل.',
+    googleFailed: 'دخول جوجل ما كملش، حاول تاني.',
+    enterEmailFirst: 'اكتب إيميلك الأول وبعدين اضغط نسيت كلمة المرور.',
+    resetSent: 'بعتنا لك رابط تغيير كلمة المرور على إيميلك.',
+    noVoice: 'خلصت الفويس المتاح. اطلب هدية من الإدارة أو رقّي باقتك عشان تكمل.',
+    noVoiceShort: 'خلصت الفويس المتاح.', writeTitle: 'اكتب عنوان الأول.',
+  },
+  en: {
+    slogan: 'Speak, and we will remind you', loginSub: 'Your voice assistant for tasks and appointments',
+    email: 'Email', password: 'Password',
+    signIn: 'Sign In', signUp: 'Create New Account', or: 'or',
+    google: 'Continue with Google', forgot: 'Forgot password?',
+    haveAccount: 'Already have an account? ', newUser: 'New user? ',
+    doSignIn: 'Sign in', doSignUp: 'Create account',
+    home: 'Home', tasks: 'My Tasks', appointments: 'Appointments', analysis: 'Performance',
+    account: 'Account & Plans', settings: 'Settings', speakNow: 'Speak Now',
+    summary: (a, t) => `You have ${a} appointments today • ${t} tasks remaining`,
+    hint1: 'Record your idea or visit result in 10 seconds',
+    hint2: 'We will turn it into a task, appointment, or client follow-up',
+    tapRecord: 'Tap to record', listening: 'Listening... tap to stop',
+    open: 'Open', appointment: 'Appointment', task: 'Task', title: 'Title',
+    timePh: 'Time 17:30', cancel: 'Cancel', confirmSave: 'Confirm & Save',
+    writeIdea: 'Write your idea (e.g. remind me in an hour, I have a follow-up)',
+    searchTask: 'Search for a task or note...',
+    all: 'All', today: 'Today', important: 'Important', done: 'Done', notes: 'Notes',
+    noTasks: 'No tasks here yet.', noAppointments: 'No appointments yet.',
+    tomorrow: 'Tomorrow', dayAfter: 'Day after tomorrow', inDays: (n) => `In ${n} days`, todayWord: 'Today',
+    am: 'AM', pm: 'PM',
+    completionRate: 'Completion rate', apptVisit: 'Appointments / visits',
+    remainingTasks: 'Remaining tasks', completedTasks: 'Completed tasks', todayAppts: "Today's appointments",
+    currentPlan: 'Current plan', basic: 'Basic', voiceBalance: 'Voice balance',
+    unlimited: 'Unlimited',
+    plansSoon: 'Paid plans are coming soon. Your current account keeps working as is.',
+    appLanguage: 'App language', appTheme: 'App theme',
+    darkMode: 'Dark mode (Black & Gold)', lightMode: 'Light mode (Ivory & Gold)',
+    notifications: 'Notifications', apptNotifs: 'Appointment notifications',
+    prayer: 'Prayer times & alerts',
+    hello: 'Hello', manageUsers: 'Manage Users', logout: 'Log Out',
+    giftMsg: (n) => `Congrats! You received ${n} extra voice credits 🎉`,
+    claimGift: 'Claim gift ✨', token: 'tokens', sendGift: 'Send Gift',
+    notifBody: (time) => `Your appointment is now (${time})`,
+    errWrong: 'Wrong email or password. Please check and try again.',
+    errInUse: 'This email is already registered. Sign in instead.',
+    errWeak: 'Password is too weak. Use at least 6 characters.',
+    errInvalidEmail: 'Invalid email format.',
+    errNetwork: 'Network problem. Please try again.',
+    errTooMany: 'Too many attempts. Wait a bit and try again.',
+    errDiffCred: 'This account uses a different sign-in method. Use email and password.',
+    errGeneric: 'Something went wrong. Please try again.',
+    googleNotSetup: 'Google sign-in still needs admin setup. Use email for now.',
+    playServices: 'Google Play services are not available on this device. Use email.',
+    googleFailed: 'Google sign-in did not complete. Please try again.',
+    enterEmailFirst: 'Enter your email first, then tap Forgot password.',
+    resetSent: 'We sent a password reset link to your email.',
+    noVoice: 'You are out of voice credits. Ask admin for a gift or upgrade your plan.',
+    noVoiceShort: 'You are out of voice credits.', writeTitle: 'Write a title first.',
+  },
+};
 
 function App() {
   const [user, setUser] = useState(null);
@@ -81,6 +186,19 @@ function App() {
   const [taskSearch, setTaskSearch] = useState('');
   const [taskFilter, setTaskFilter] = useState('all');
   const [language, setLanguage] = useState('ar');
+  const t = STRINGS[language] || STRINGS.ar;
+  const isRTL = language === 'ar';
+  const dir = isRTL ? 'rtl' : 'ltr';
+  const align = isRTL ? 'right' : 'left';
+  const changeLanguage = (lang) => {
+    setLanguage(lang);
+    AsyncStorage.setItem('brainbox-language', lang).catch(() => {});
+  };
+  useEffect(() => {
+    AsyncStorage.getItem('brainbox-language').then((v) => {
+      if (v === 'en' || v === 'ar') setLanguage(v);
+    }).catch(() => {});
+  }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
 
   const [isAdmin, setIsAdmin] = useState(false);
@@ -174,14 +292,14 @@ function App() {
 
   const arabicAuthError = (e) => {
     const code = e && e.code ? e.code : '';
-    if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) return 'الإيميل أو كلمة المرور غلط، راجعهم وحاول تاني.';
-    if (code.includes('email-already-in-use')) return 'الإيميل ده مسجل قبل كده، سجل دخول بدل إنشاء حساب.';
-    if (code.includes('weak-password')) return 'كلمة المرور ضعيفة، خليها 6 حروف أو أكتر.';
-    if (code.includes('invalid-email')) return 'صيغة الإيميل مش صح.';
-    if (code.includes('network')) return 'مشكلة في الاتصال بالإنترنت، حاول تاني.';
-    if (code.includes('too-many-requests')) return 'محاولات كتير، استنى شوية وحاول تاني.';
-    if (code.includes('account-exists-with-different-credential')) return 'الحساب ده مسجل بطريقة دخول تانية، ادخل بالإيميل وكلمة المرور.';
-    return 'حصلت مشكلة، حاول تاني.';
+    if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) return t.errWrong;
+    if (code.includes('email-already-in-use')) return t.errInUse;
+    if (code.includes('weak-password')) return t.errWeak;
+    if (code.includes('invalid-email')) return t.errInvalidEmail;
+    if (code.includes('network')) return t.errNetwork;
+    if (code.includes('too-many-requests')) return t.errTooMany;
+    if (code.includes('account-exists-with-different-credential')) return t.errDiffCred;
+    return t.errGeneric;
   };
 
   const handleAuth = async () => {
@@ -195,7 +313,7 @@ function App() {
   const handleGoogle = async () => {
     setAuthError('');
     if (!GOOGLE_CONFIGURED) {
-      setAuthError('دخول جوجل لسه محتاج إعداد من الإدارة، ادخل بالإيميل دلوقتي.');
+      setAuthError(t.googleNotSetup);
       return;
     }
     try {
@@ -209,19 +327,19 @@ function App() {
       if (e?.code === statusCodes.SIGN_IN_CANCELLED) return;
       if (e?.code === statusCodes.IN_PROGRESS) return;
       if (e?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
-        setAuthError('خدمات جوجل بلاي مش متاحة على الجهاز ده، ادخل بالإيميل.');
+        setAuthError(t.playServices);
         return;
       }
-      setAuthError(e?.code && String(e.code).startsWith('auth/') ? arabicAuthError(e) : 'دخول جوجل ما كملش، حاول تاني.');
+      setAuthError(e?.code && String(e.code).startsWith('auth/') ? arabicAuthError(e) : t.googleFailed);
     }
   };
 
   const handleForgotPassword = async () => {
     setAuthError('');
-    if (!email.trim()) { setAuthError('اكتب إيميلك الأول وبعدين اضغط نسيت كلمة المرور.'); return; }
+    if (!email.trim()) { setAuthError(t.enterEmailFirst); return; }
     try {
       await sendPasswordResetEmail(auth, email.trim());
-      setAuthError('بعتنا لك رابط تغيير كلمة المرور على إيميلك.');
+      setAuthError(t.resetSent);
     } catch (e) { setAuthError(arabicAuthError(e)); }
   };
 
@@ -232,14 +350,14 @@ function App() {
     if (!perm.granted) return;
     setTranscript('');
     setIsRecording(true);
-    ExpoSpeechRecognitionModule.start({ lang: 'ar-EG', interimResults: true });
+    ExpoSpeechRecognitionModule.start({ lang: isRTL ? 'ar-EG' : 'en-US', interimResults: true });
   };
 
   const analyzeCommand = (text) => {
     setNotice('');
     if (!isVip && credits <= 0) {
       setAiPreview(null);
-      setNotice('خلصت الفويس المتاح. اطلب هدية من الإدارة أو رقّي باقتك عشان تكمل.');
+      setNotice(t.noVoice);
       return;
     }
     setAiPreview(parseCommand(text));
@@ -248,8 +366,8 @@ function App() {
   const savePreviewItem = async () => {
     if (!aiPreview || !user) return;
     const title = (aiPreview.title || '').trim();
-    if (!title) { setNotice('اكتب عنوان الأول.'); return; }
-    if (!isVip && credits <= 0) { setNotice('خلصت الفويس المتاح.'); return; }
+    if (!title) { setNotice(t.writeTitle); return; }
+    if (!isVip && credits <= 0) { setNotice(t.noVoiceShort); return; }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: credits - 1 }, { merge: true });
     if (aiPreview.kind === 'appointment') {
@@ -266,7 +384,7 @@ function App() {
       });
       if (notifsEnabled && trigger.getTime() > Date.now()) {
         await Notifications.scheduleNotificationAsync({
-          content: { title: `⏰ ${title}`, body: `موعدك الآن (${time24})`, sound: true },
+          content: { title: `⏰ ${title}`, body: t.notifBody(time24), sound: true },
           trigger,
         });
       }
@@ -298,7 +416,7 @@ function App() {
 
   if (!user) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: '#070707' }]}>
+      <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
         <StatusBar barStyle="light-content" />
         <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
           <Image source={require('./assets/icon.png')} style={styles.loginLogo} resizeMode="contain" />
@@ -306,46 +424,46 @@ function App() {
             <Text style={{ color: '#FFFFFF' }}>Brain</Text>
             <Text style={{ color: GOLD }}>Box</Text>
           </Text>
-          <Text style={styles.loginSlogan}>اتكلم وإحنا نفكّرك</Text>
-          <Text style={styles.loginSub}>مساعدك الصوتي لتنظيم مهامك ومواعيدك</Text>
+          <Text style={styles.loginSlogan}>{t.slogan}</Text>
+          <Text style={styles.loginSub}>{t.loginSub}</Text>
 
           <View style={styles.loginCard}>
-            <Text style={styles.fieldLabel}>البريد الإلكتروني</Text>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.email}</Text>
             <View style={styles.inputRow}>
               <Ionicons name="mail-outline" size={20} color={GOLD} />
               <TextInput value={email} onChangeText={setEmail} placeholder="example@email.com"
                 placeholderTextColor="#7A7264" autoCapitalize="none" keyboardType="email-address"
-                style={styles.inputFlex} />
+                style={[styles.inputFlex, { textAlign: align }]} />
             </View>
-            <Text style={styles.fieldLabel}>كلمة المرور</Text>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.password}</Text>
             <View style={styles.inputRow}>
               <Ionicons name="lock-closed-outline" size={20} color={GOLD} />
               <TextInput value={password} onChangeText={setPassword} placeholder="••••••••"
-                placeholderTextColor="#7A7264" secureTextEntry={!showPassword} style={styles.inputFlex} />
+                placeholderTextColor="#7A7264" secureTextEntry={!showPassword} style={[styles.inputFlex, { textAlign: align }]} />
               <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
                 <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={GOLD} />
               </TouchableOpacity>
             </View>
-            {authError ? <Text style={styles.authError}>{authError}</Text> : null}
+            {authError ? <Text style={[styles.authError, { textAlign: align }]}>{authError}</Text> : null}
             <TouchableOpacity onPress={handleAuth} style={styles.goldBtn}>
-              <Text style={styles.goldBtnText}>{isSignUp ? 'إنشاء حساب جديد' : 'تسجيل الدخول'}</Text>
+              <Text style={styles.goldBtnText}>{isSignUp ? t.signUp : t.signIn}</Text>
             </TouchableOpacity>
             <View style={styles.orRow}>
-              <View style={styles.orLine} /><Text style={styles.orText}>أو</Text><View style={styles.orLine} />
+              <View style={styles.orLine} /><Text style={styles.orText}>{t.or}</Text><View style={styles.orLine} />
             </View>
             <TouchableOpacity onPress={handleGoogle} style={styles.googleBtn}>
               <Text style={styles.googleG}>G</Text>
-              <Text style={styles.googleText}>المتابعة باستخدام Google</Text>
+              <Text style={styles.googleText}>{t.google}</Text>
             </TouchableOpacity>
             {!isSignUp && (
               <TouchableOpacity onPress={handleForgotPassword} style={styles.linkBtn}>
-                <Text style={{ color: muted, fontWeight: '700', fontSize: 13 }}>نسيت كلمة المرور؟</Text>
+                <Text style={{ color: muted, fontWeight: '700', fontSize: 13 }}>{t.forgot}</Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={styles.linkBtn}>
               <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
-                {isSignUp ? 'لديك حساب؟ ' : 'مستخدم جديد؟ '}
-                <Text style={{ color: GOLD }}>{isSignUp ? 'سجل دخول' : 'أنشئ حساب'}</Text>
+                {isSignUp ? t.haveAccount : t.newUser}
+                <Text style={{ color: GOLD }}>{isSignUp ? t.doSignIn : t.doSignUp}</Text>
               </Text>
             </TouchableOpacity>
           </View>
@@ -365,7 +483,7 @@ function App() {
     .filter(t => !taskSearch.trim() || String(t.title || '').includes(taskSearch.trim()))
     .filter(t => {
       if (taskFilter === 'done') return t.completed;
-      if (taskFilter === 'important') return /مهم|عاجل|ضروري/.test(String(t.title || ''));
+      if (taskFilter === 'important') return /مهم|عاجل|ضروري|important|urgent/i.test(String(t.title || ''));
       if (taskFilter === 'today') {
         const s = t.createdAt && t.createdAt.seconds;
         if (!s) return false;
@@ -376,23 +494,23 @@ function App() {
     });
 
   const drawerItems = [
-    { id: 'tasks', label: 'مهامي', icon: 'checkbox-outline' },
-    { id: 'appointments', label: 'مواعيدي', icon: 'calendar-outline' },
-    { id: 'account', label: 'الحساب والباقات', icon: 'card-outline' },
-    { id: 'settings', label: 'الإعدادات', icon: 'settings-outline' },
+    { id: 'tasks', label: t.tasks, icon: 'checkbox-outline' },
+    { id: 'appointments', label: t.appointments, icon: 'calendar-outline' },
+    { id: 'account', label: t.account, icon: 'card-outline' },
+    { id: 'settings', label: t.settings, icon: 'settings-outline' },
   ];
 
-  const screenTitle = { home: 'تحدث الآن', tasks: 'مهامي', appointments: 'مواعيدي', analysis: 'تحليل الأداء', account: 'الحساب والباقات', settings: 'الإعدادات' }[activeTab];
+  const screenTitle = { home: t.speakNow, tasks: t.tasks, appointments: t.appointments, analysis: t.analysis, account: t.account, settings: t.settings }[activeTab];
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: bg }]}>
+    <SafeAreaView style={[styles.container, { backgroundColor: bg, direction: dir }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       <View style={styles.header}>
         <TouchableOpacity onPress={() => setShowDrawer(true)} style={styles.iconBtn}>
           <Ionicons name="menu" size={26} color={GOLD} />
         </TouchableOpacity>
-        <View style={{flexDirection:'row-reverse',alignItems:'center',gap:8}}><Image source={require('./assets/icon.png')} style={{width:34,height:34,borderRadius:17,borderWidth:1.5,borderColor:GOLD}} /><Text style={{fontSize:22,fontWeight:'900'}}><Text style={{color:'#FFFFFF'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Image source={require('./assets/icon.png')} style={{width:34,height:34,borderRadius:17,borderWidth:1.5,borderColor:GOLD}} /><Text style={{fontSize:22,fontWeight:'900'}}><Text style={{color:'#FFFFFF'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {isAdmin && (
             <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
@@ -404,13 +522,13 @@ function App() {
 
       {/* Side menu */}
       <Modal visible={showDrawer} transparent animationType="fade" onRequestClose={() => setShowDrawer(false)}>
-        <View style={styles.drawerBackdrop}>
+        <View style={[styles.drawerBackdrop, { direction: dir }]}>
           <TouchableOpacity style={{ flex: 1 }} onPress={() => setShowDrawer(false)} />
           <View style={styles.drawer}>
             <View style={styles.drawerHead}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.drawerGreeting}>أهلاً، {displayName}</Text>
-                {!!user.email && <Text style={styles.drawerEmail}>{user.email}</Text>}
+                <Text style={[styles.drawerGreeting, { textAlign: align }]}>{t.hello}, {displayName}</Text>
+                {!!user.email && <Text style={[styles.drawerEmail, { textAlign: align }]}>{user.email}</Text>}
               </View>
               <TouchableOpacity onPress={() => setShowDrawer(false)} style={styles.drawerClose}>
                 <Ionicons name="close" size={24} color={GOLD} />
@@ -422,7 +540,7 @@ function App() {
                 style={[styles.drawerItem, styles.drawerItemAdmin]}
                 onPress={() => { setShowDrawer(false); setShowAdminModal(true); }}>
                 <MaterialCommunityIcons name="crown" size={23} color={GOLD} />
-                <Text style={[styles.drawerItemText, { color: GOLD }]}>إدارة المستخدمين</Text>
+                <Text style={[styles.drawerItemText, { color: GOLD }]}>{t.manageUsers}</Text>
               </TouchableOpacity>
             )}
             {drawerItems.map(item => (
@@ -437,7 +555,7 @@ function App() {
             <View style={styles.drawerDivider} />
             <TouchableOpacity style={styles.drawerItem} onPress={() => { setShowDrawer(false); signOut(auth); }}>
               <Ionicons name="log-out-outline" size={22} color="#EF4444" />
-              <Text style={[styles.drawerItemText, { color: '#EF4444' }]}>تسجيل خروج</Text>
+              <Text style={[styles.drawerItemText, { color: '#EF4444' }]}>{t.logout}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -449,10 +567,10 @@ function App() {
           <View style={[styles.card, { backgroundColor: card, padding: 24, alignItems: 'center' }]}>
             <Text style={{ fontSize: 40, marginBottom: 8 }}>🎁</Text>
             <Text style={{ color: GOLD_DARK, fontSize: 18, fontWeight: '900', textAlign: 'center', marginBottom: 16 }}>
-              مبروك! جالك {giftAmount} فويس هدية إضافية من التطبيق 🎉
+              {t.giftMsg(giftAmount)}
             </Text>
             <TouchableOpacity onPress={() => { setGiftAmount(0); setDoc(doc(db, 'users', user.uid), { pendingGift: 0 }, { merge: true }); }} style={[styles.goldBtn, { width: '100%' }]}>
-              <Text style={styles.goldBtnText}>استلام الهدية ✨</Text>
+              <Text style={styles.goldBtnText}>{t.claimGift}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -462,11 +580,11 @@ function App() {
         <ScrollView contentContainerStyle={styles.homeWrap} keyboardShouldPersistTaps="handled">
           <View style={styles.summaryCapsule}>
             <Ionicons name="calendar" size={16} color="#F472B6" />
-            <Text style={styles.summaryText}>لديك {todayAppointments} مواعيد اليوم • {remainingTasks} مهام متبقية</Text>
+            <Text style={styles.summaryText}>{t.summary(todayAppointments, remainingTasks)}</Text>
           </View>
-          <Text style={[styles.mainTitle, { color: fg }]}>تحدث الآن</Text>
-          <Text style={[styles.hintText, { color: muted }]}>سجل فكرتك أو نتيجة زيارتك خلال 10 ثوانٍ</Text>
-          <Text style={[styles.hintText, { color: muted, marginTop: 2 }]}>وسنحوّلها إلى مهمة أو موعد أو متابعة عميل</Text>
+          <Text style={[styles.mainTitle, { color: fg }]}>{t.speakNow}</Text>
+          <Text style={[styles.hintText, { color: muted }]}>{t.hint1}</Text>
+          <Text style={[styles.hintText, { color: muted, marginTop: 2 }]}>{t.hint2}</Text>
 
           <TouchableOpacity onPress={toggleVoice} activeOpacity={0.88} style={[styles.micWrap,{width:micSize+44,height:micSize+44}]}>
             <Animated.View
@@ -488,12 +606,12 @@ function App() {
             </View>
           </TouchableOpacity>
           <View style={styles.recordCapsule}>
-            <Text style={styles.recordText}>{isRecording ? 'بيسمعك... اضغط للإيقاف' : 'اضغط للتسجيل'}</Text>
+            <Text style={styles.recordText}>{isRecording ? t.listening : t.tapRecord}</Text>
           </View>
           {(isAdmin || isVip) && (
-            <View style={{flexDirection:'row-reverse',alignItems:'center',gap:5,marginTop:10}}>
+            <View style={{flexDirection:'row',alignItems:'center',gap:5,marginTop:10}}>
               <MaterialCommunityIcons name="crown" size={14} color={GOLD} />
-              <Text style={styles.vipLine}>{isAdmin ? 'Admin VIP Unlimited • مفتوح ∞' : 'VIP Unlimited • مفتوح ∞'}</Text>
+              <Text style={styles.vipLine}>{isAdmin ? `Admin VIP Unlimited • ${t.open} ∞` : `VIP Unlimited • ${t.open} ∞`}</Text>
             </View>
           )}
 
@@ -502,24 +620,24 @@ function App() {
 
           {aiPreview && (
             <View style={[styles.card, { backgroundColor: card, width: '100%', marginTop: 16, padding: 14 }]}>
-              <Text style={{ color: GOLD, fontWeight: '900', marginBottom: 8, textAlign: 'right' }}>
-                {aiPreview.kind === 'appointment' ? `📅 موعد ${aiPreview.dateLabel || ''}` : '✅ مهمة'}
+              <Text style={{ color: GOLD, fontWeight: '900', marginBottom: 8, textAlign: align }}>
+                {aiPreview.kind === 'appointment' ? `📅 ${t.appointment} ${isRTL ? (aiPreview.dateLabel || '') : ''}` : `✅ ${t.task}`}
               </Text>
               <TextInput value={aiPreview.title} onChangeText={(v) => setAiPreview({ ...aiPreview, title: v })}
-                placeholder="العنوان" placeholderTextColor="#7A7264"
-                style={[styles.input, { color: fg, textAlign: 'right' }]} />
+                placeholder={t.title} placeholderTextColor="#7A7264"
+                style={[styles.input, { color: fg, textAlign: align }]} />
               {aiPreview.kind === 'appointment' && (
                 <TextInput value={aiPreview.time24} onChangeText={(v) => setAiPreview({ ...aiPreview, time24: v })}
-                  placeholder="الوقت 17:30" placeholderTextColor="#7A7264" keyboardType="numbers-and-punctuation"
+                  placeholder={t.timePh} placeholderTextColor="#7A7264" keyboardType="numbers-and-punctuation"
                   style={[styles.input, { color: fg, textAlign: 'center' }]} />
               )}
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <TouchableOpacity onPress={() => { setAiPreview(null); setTranscript(''); }}
                   style={[styles.goldBtn, { flex: 1, backgroundColor: 'rgba(239,68,68,0.13)' }]}>
-                  <Text style={[styles.goldBtnText, { color: '#EF4444' }]}>إلغاء</Text>
+                  <Text style={[styles.goldBtnText, { color: '#EF4444' }]}>{t.cancel}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={savePreviewItem} style={[styles.goldBtn, { flex: 2 }]}>
-                  <Text style={styles.goldBtnText}>تأكيد وحفظ</Text>
+                  <Text style={styles.goldBtnText}>{t.confirmSave}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -527,8 +645,8 @@ function App() {
 
           <View style={[styles.quickRow, { backgroundColor: card }]}>
             <TextInput value={manualText} onChangeText={setManualText}
-              placeholder="اكتب فكرتك (مثال: فكرني كمان ساعة عندي متابعة)" placeholderTextColor="#7A7264"
-              style={{ flex: 1, color: fg, textAlign: 'right', fontSize: 14 }} />
+              placeholder={t.writeIdea} placeholderTextColor="#7A7264"
+              style={{ flex: 1, color: fg, textAlign: align, fontSize: 14 }} />
             <TouchableOpacity onPress={() => { if (manualText.trim()) { analyzeCommand(manualText); setManualText(''); } }}
               style={styles.sendBtn}>
               <Ionicons name="paper-plane" size={17} color="#000" />
@@ -539,18 +657,18 @@ function App() {
 
       {activeTab === 'tasks' && (
         <View style={{ flex: 1, padding: 16 }}>
-          <Text style={[styles.screenTitle, { color: fg }]}>مهامي</Text>
+          <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.tasks}</Text>
           <View style={[styles.quickRow, { backgroundColor: card, marginTop: 0, marginBottom: 12 }]}>
             <Ionicons name="search" size={18} color={GOLD} />
             <TextInput value={taskSearch} onChangeText={setTaskSearch}
-              placeholder="ابحث عن مهمة أو ملاحظة..." placeholderTextColor="#7A7264"
-              style={{ flex: 1, color: fg, textAlign: 'right', fontSize: 14, marginHorizontal: 8 }} />
+              placeholder={t.searchTask} placeholderTextColor="#7A7264"
+              style={{ flex: 1, color: fg, textAlign: align, fontSize: 14, marginHorizontal: 8 }} />
           </View>
           <View style={styles.filterRow}>
             {[
-              { id: 'all', label: 'الكل' }, { id: 'today', label: 'اليوم' },
-              { id: 'important', label: 'مهم' }, { id: 'done', label: 'منجز' },
-              { id: 'notes', label: 'ملاحظات' },
+              { id: 'all', label: t.all }, { id: 'today', label: t.today },
+              { id: 'important', label: t.important }, { id: 'done', label: t.done },
+              { id: 'notes', label: t.notes },
             ].map(f => (
               <TouchableOpacity key={f.id} onPress={() => setTaskFilter(f.id)}
                 style={[styles.filterChip, taskFilter === f.id && styles.filterChipActive]}>
@@ -560,14 +678,14 @@ function App() {
           </View>
           <ScrollView>
             {filteredTasks.length === 0 && (
-              <Text style={[styles.emptyText, { color: muted }]}>لا توجد مهام هنا بعد.</Text>
+              <Text style={[styles.emptyText, { color: muted }]}>{t.noTasks}</Text>
             )}
             {filteredTasks.map(tk => (
               <View key={tk.id} style={[styles.card, styles.listCard, { backgroundColor: card }]}>
                 <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id))}>
                   <Ionicons name="trash-outline" size={20} color="#EF4444" />
                 </TouchableOpacity>
-                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: 'right', marginHorizontal: 10, fontSize: 15, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
+                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 15, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
                 <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed })}>
                   <Ionicons name={tk.completed ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
                 </TouchableOpacity>
@@ -582,10 +700,10 @@ function App() {
 
       {activeTab === 'appointments' && (
         <View style={{ flex: 1, padding: 16 }}>
-          <Text style={[styles.screenTitle, { color: fg }]}>مواعيدي</Text>
+          <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.appointments}</Text>
           <ScrollView>
             {appointments.length === 0 && (
-              <Text style={[styles.emptyText, { color: muted }]}>لا توجد مواعيد بعد.</Text>
+              <Text style={[styles.emptyText, { color: muted }]}>{t.noAppointments}</Text>
             )}
             {[...appointments]
               .sort((a, b) => ((a.dayOffset || 0) - (b.dayOffset || 0)) || String(a.time24).localeCompare(String(b.time24)))
@@ -594,10 +712,10 @@ function App() {
                   <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id))}>
                     <Ionicons name="trash-outline" size={20} color="#EF4444" />
                   </TouchableOpacity>
-                  <View style={{ flex: 1, alignItems: 'flex-end', marginHorizontal: 10 }}>
+                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
                     <Text style={{ color: fg, fontWeight: '800', fontSize: 15 }}>{ap.title}</Text>
                     <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 13 }}>
-                      ⏰ {ap.dayOffset === 1 ? 'بكرة' : ap.dayOffset === 2 ? 'بعد بكرة' : ap.dayOffset > 2 ? `بعد ${ap.dayOffset} أيام` : 'النهاردة'} {ap.time24} {ap.period || ''}
+                      ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {ap.time24} {ap.period === 'صباحًا' ? t.am : ap.period === 'مساءً' ? t.pm : (ap.period || '')}
                     </Text>
                   </View>
                   <Ionicons name="notifications-outline" size={22} color={GOLD} />
@@ -612,20 +730,20 @@ function App() {
 
       {activeTab === 'analysis' && (
         <ScrollView contentContainerStyle={{ padding: 16 }}>
-          <Text style={[styles.screenTitle, { color: fg }]}>تحليل الأداء</Text>
+          <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.analysis}</Text>
           <View style={[styles.card, { backgroundColor: card, padding: 20, alignItems: 'center', marginBottom: 14 }]}>
             <Text style={{ color: GOLD, fontSize: 44, fontWeight: '900' }}>{completionRate}%</Text>
-            <Text style={{ color: muted, fontWeight: '700', marginTop: 4 }}>معدل الإنجاز</Text>
+            <Text style={{ color: muted, fontWeight: '700', marginTop: 4 }}>{t.completionRate}</Text>
             <View style={styles.progressTrack}>
               <View style={[styles.progressFill, { width: `${completionRate}%` }]} />
             </View>
           </View>
           <View style={styles.statsGrid}>
             {[
-              { label: 'موعد / زيارة', value: appointments.length, icon: 'calendar-outline' },
-              { label: 'مهام متبقية', value: remainingTasks, icon: 'list-outline' },
-              { label: 'مهام مكتملة', value: completedTasks, icon: 'checkmark-done-outline' },
-              { label: 'مواعيد اليوم', value: todayAppointments, icon: 'time-outline' },
+              { label: t.apptVisit, value: appointments.length, icon: 'calendar-outline' },
+              { label: t.remainingTasks, value: remainingTasks, icon: 'list-outline' },
+              { label: t.completedTasks, value: completedTasks, icon: 'checkmark-done-outline' },
+              { label: t.todayAppts, value: todayAppointments, icon: 'time-outline' },
             ].map(s => (
               <View key={s.label} style={[styles.card, styles.statCard, { backgroundColor: card }]}>
                 <Ionicons name={s.icon} size={24} color={GOLD} />
@@ -639,55 +757,55 @@ function App() {
 
       {activeTab === 'account' && (
         <ScrollView contentContainerStyle={{ padding: 16 }}>
-          <Text style={[styles.screenTitle, { color: fg }]}>الحساب والباقات</Text>
+          <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.account}</Text>
           <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
-            <Text style={{ color: fg, fontSize: 20, fontWeight: '900', textAlign: 'right' }}>{displayName}</Text>
+            <Text style={{ color: fg, fontSize: 20, fontWeight: '900', textAlign: align }}>{displayName}</Text>
             {!!user.email && (
-              <Text style={{ color: muted, fontSize: 13, fontWeight: '700', textAlign: 'right', marginTop: 5 }}>{user.email}</Text>
+              <Text style={{ color: muted, fontSize: 13, fontWeight: '700', textAlign: align, marginTop: 5 }}>{user.email}</Text>
             )}
             <View style={styles.drawerDivider} />
-            <View style={{ flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ color: muted, fontWeight: '800' }}>الباقة الحالية</Text>
-              <Text style={{ color: GOLD, fontSize: 17, fontWeight: '900' }}>{isVip ? 'VIP Unlimited ∞' : 'الأساسية'}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ color: muted, fontWeight: '800' }}>{t.currentPlan}</Text>
+              <Text style={{ color: GOLD, fontSize: 17, fontWeight: '900' }}>{isVip ? 'VIP Unlimited ∞' : t.basic}</Text>
             </View>
-            <View style={{ flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
-              <Text style={{ color: muted, fontWeight: '800' }}>رصيد الفويس</Text>
-              <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{isVip ? 'غير محدود' : credits}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
+              <Text style={{ color: muted, fontWeight: '800' }}>{t.voiceBalance}</Text>
+              <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{isVip ? t.unlimited : credits}</Text>
             </View>
           </View>
-          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: 'right' }}>
-            الباقات المدفوعة هتتفعّل قريبًا، وحسابك الحالي شغال زي ما هو.
+          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align }}>
+            {t.plansSoon}
           </Text>
         </ScrollView>
       )}
 
       {activeTab === 'settings' && (
         <ScrollView contentContainerStyle={{ padding: 16 }}>
-          <Text style={[styles.screenTitle, { color: fg }]}>الإعدادات</Text>
+          <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.settings}</Text>
 
-          <Text style={[styles.settingsLabel, { color: GOLD }]}>لغة التطبيق</Text>
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appLanguage}</Text>
           <View style={styles.optionRow}>
             {[{ id: 'ar', label: 'العربية' }, { id: 'en', label: 'English' }].map(o => (
-              <TouchableOpacity key={o.id} onPress={() => setLanguage(o.id)}
+              <TouchableOpacity key={o.id} onPress={() => changeLanguage(o.id)}
                 style={[styles.optionChip, { backgroundColor: card }, language === o.id && styles.optionChipActive]}>
                 <Text style={{ color: language === o.id ? '#000' : fg, fontWeight: '800' }}>{o.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          <Text style={[styles.settingsLabel, { color: GOLD }]}>مظهر التطبيق</Text>
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appTheme}</Text>
           <View style={styles.optionRow}>
             <TouchableOpacity onPress={() => setIsDark(true)}
               style={[styles.optionChip, { backgroundColor: card }, isDark && styles.optionChipActive]}>
-              <Text style={{ color: isDark ? '#000' : fg, fontWeight: '800' }}>وضع ليلي (Black & Gold)</Text>
+              <Text style={{ color: isDark ? '#000' : fg, fontWeight: '800' }}>{t.darkMode}</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setIsDark(false)}
               style={[styles.optionChip, { backgroundColor: card }, !isDark && styles.optionChipActive]}>
-              <Text style={{ color: !isDark ? '#000' : fg, fontWeight: '800' }}>وضع نهاري (Ivory & Gold)</Text>
+              <Text style={{ color: !isDark ? '#000' : fg, fontWeight: '800' }}>{t.lightMode}</Text>
             </TouchableOpacity>
           </View>
 
-          <Text style={[styles.settingsLabel, { color: GOLD }]}>التنبيهات</Text>
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.notifications}</Text>
           <TouchableOpacity
             onPress={() => {
               const next = !notifsEnabled;
@@ -696,18 +814,18 @@ function App() {
             }}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={notifsEnabled ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
-            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: 'right', marginHorizontal: 10 }}>تنبيهات المواعيد</Text>
+            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>{t.apptNotifs}</Text>
           </TouchableOpacity>
 
-          <Text style={[styles.settingsLabel, { color: GOLD }]}>أوقات الصلاة والتنبيه</Text>
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
           <TouchableOpacity onPress={() => setPrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
-            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: 'right', marginHorizontal: 10 }}>Cairo, Egypt</Text>
+            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>Cairo, Egypt</Text>
           </TouchableOpacity>
 
           <TouchableOpacity onPress={() => setActiveTab('home')} style={[styles.goldBtn, { marginTop: 22 }]}>
-            <Text style={styles.goldBtnText}>تأكيد وحفظ</Text>
+            <Text style={styles.goldBtnText}>{t.confirmSave}</Text>
           </TouchableOpacity>
         </ScrollView>
       )}
@@ -718,7 +836,7 @@ function App() {
           <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '85%', padding: 18 }]}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
               <TouchableOpacity onPress={() => setShowAdminModal(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
-              <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>إدارة المستخدمين ({allUsers.length})</Text>
+              <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{t.manageUsers} ({allUsers.length})</Text>
             </View>
             <ScrollView>
               {allUsers.map(u => {
@@ -737,7 +855,7 @@ function App() {
                       <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: Math.max(0, c - 1) }, { merge: true })} style={styles.stepBtn}>
                         <Text style={{ color: GOLD, fontWeight: '900', fontSize: 18 }}>-</Text>
                       </TouchableOpacity>
-                      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{c} توكن</Text>
+                      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{c} {t.token}</Text>
                       <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: c + 1 }, { merge: true })}
                         style={[styles.stepBtn, { backgroundColor: GOLD }]}>
                         <Text style={{ color: '#000', fontWeight: '900', fontSize: 18 }}>+</Text>
@@ -747,7 +865,7 @@ function App() {
                       <TouchableOpacity
                         onPress={() => { const amt = parseInt(giftInputs[u.uid] || '20', 10) || 20; setDoc(doc(db, 'users', u.uid), { voiceCredits: c + amt, pendingGift: amt }, { merge: true }); }}
                         style={[styles.goldBtn, { flex: 1, paddingVertical: 8 }]}>
-                        <Text style={styles.goldBtnText}>إرسال هدية</Text>
+                        <Text style={styles.goldBtnText}>{t.sendGift}</Text>
                       </TouchableOpacity>
                       <TextInput value={giftInputs[u.uid] || ''} onChangeText={v => setGiftInputs({ ...giftInputs, [u.uid]: v })}
                         placeholder="20" placeholderTextColor="#7A7264" keyboardType="numeric"
@@ -764,10 +882,10 @@ function App() {
       {/* Bottom tab bar: 4 buttons */}
       <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09' }]}>
         {[
-          { id: 'home', label: 'الرئيسية', icon: 'home' },
-          { id: 'tasks', label: 'مهامي', icon: 'checkbox' },
-          { id: 'appointments', label: 'مواعيدي', icon: 'calendar' },
-          { id: 'analysis', label: 'تحليل الأداء', icon: 'stats-chart' },
+          { id: 'home', label: t.home, icon: 'home' },
+          { id: 'tasks', label: t.tasks, icon: 'checkbox' },
+          { id: 'appointments', label: t.appointments, icon: 'calendar' },
+          { id: 'analysis', label: t.analysis, icon: 'stats-chart' },
         ].map(tab => (
           <TouchableOpacity key={tab.id} onPress={() => setActiveTab(tab.id)} style={[styles.tabItem, activeTab === tab.id && styles.tabItemActive]}>
             <Ionicons name={tab.icon} size={22} color={activeTab === tab.id ? GOLD : '#8A8172'} />
@@ -797,7 +915,7 @@ const styles = StyleSheet.create({
   },
   fieldLabel: { color: '#FFFFFF', fontWeight: '800', fontSize: 13, textAlign: 'right', marginBottom: 8, marginTop: 6 },
   inputRow: {
-    flexDirection: 'row-reverse', alignItems: 'center', gap: 10, borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1,
     borderColor: 'rgba(245,184,46,0.4)', borderRadius: 14, paddingHorizontal: 14,
     paddingVertical: 4, backgroundColor: '#171410', marginBottom: 8,
   },
@@ -807,7 +925,7 @@ const styles = StyleSheet.create({
   orLine: { flex: 1, height: 1, backgroundColor: 'rgba(245,184,46,0.3)' },
   orText: { color: '#B8AE9C', fontWeight: '700', fontSize: 12 },
   googleBtn: {
-    flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 10,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
     backgroundColor: '#FFFFFF', borderRadius: 14, paddingVertical: 13,
   },
   googleG: { color: '#4285F4', fontSize: 18, fontWeight: '900' },
@@ -879,7 +997,7 @@ const styles = StyleSheet.create({
     position: 'absolute', bottom: 18, left: 18, width: 56, height: 56, borderRadius: 28,
     backgroundColor: GOLD, alignItems: 'center', justifyContent: 'center', elevation: 8,
   },
-  filterRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
   filterChip: {
     borderWidth: 1, borderColor: 'rgba(245,184,46,0.45)', borderRadius: 20,
     paddingHorizontal: 14, paddingVertical: 7,
@@ -893,7 +1011,7 @@ const styles = StyleSheet.create({
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   statCard: { width: '47%', padding: 16, alignItems: 'center' },
   settingsLabel: { fontWeight: '900', fontSize: 14, textAlign: 'right', marginTop: 18, marginBottom: 10 },
-  optionRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   optionChip: {
     borderWidth: 1, borderColor: 'rgba(245,184,46,0.45)', borderRadius: 14,
     paddingHorizontal: 14, paddingVertical: 10,
@@ -910,7 +1028,7 @@ const styles = StyleSheet.create({
     width: '78%', maxWidth: 330, backgroundColor: '#0B0906', paddingHorizontal: 20,
     paddingTop: 48, paddingBottom: 26, borderLeftWidth: 1, borderColor: 'rgba(245,184,46,0.45)',
   },
-  drawerHead: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 },
+  drawerHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 },
   drawerGreeting: { color: '#FFFFFF', fontSize: 21, fontWeight: '900', textAlign: 'right', lineHeight: 29 },
   drawerEmail: { color: '#B8AE9C', fontSize: 12.5, fontWeight: '700', textAlign: 'right', marginTop: 4 },
   drawerClose: {
@@ -919,7 +1037,7 @@ const styles = StyleSheet.create({
   },
   drawerDivider: { height: 1, backgroundColor: 'rgba(245,184,46,0.3)', marginVertical: 18 },
   drawerItem: {
-    flexDirection: 'row-reverse', alignItems: 'center', gap: 14,
+    flexDirection: 'row', alignItems: 'center', gap: 14,
     paddingVertical: 13, paddingHorizontal: 12, borderRadius: 14, marginBottom: 4,
   },
   drawerItemAdmin: {
@@ -937,7 +1055,7 @@ const styles = StyleSheet.create({
   tabItem: { alignItems: 'center', flex: 1, paddingVertical: 6, borderRadius: 22 },
   tabItemActive: { backgroundColor: 'rgba(122,82,8,0.55)' },
   summaryCapsule: {
-    flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 8, width: '70%',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, width: '70%',
     backgroundColor: '#100E09', borderWidth: 1, borderColor: 'rgba(245,184,46,0.55)',
     borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14,
   },
@@ -959,7 +1077,7 @@ class ErrorBoundary extends React.Component {
         <SafeAreaView style={[styles.container, styles.center, { backgroundColor: '#070707', padding: 24 }]}>
           <LogoName size={64} fontSize={26} />
           <Text style={{ color: '#FFFFFF', fontSize: 15, textAlign: 'center', lineHeight: 24, marginTop: 18 }}>
-            حصلت مشكلة أثناء فتح التطبيق. اقفله وافتحه تاني، ولو استمرت ابعت صورة الشاشة دي للدعم.
+            {'حصلت مشكلة أثناء فتح التطبيق. اقفله وافتحه تاني، ولو استمرت ابعت صورة الشاشة دي للدعم.\nSomething went wrong opening the app. Close and reopen it; if it persists, send this screenshot to support.'}
           </Text>
           <Text style={{ color: '#8A8172', fontSize: 11, textAlign: 'center', marginTop: 14 }}>
             {String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)}
