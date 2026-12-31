@@ -36,7 +36,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const ADMIN_EMAIL = 't3lmdynk@gmail.com';
 
-export default function App() {
+function App() {
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [email, setEmail] = useState('');
@@ -465,3 +465,32 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.82)', justifyContent: 'center', alignItems: 'center', padding: 20 },
   stepBtn: { width: 38, height: 38, borderRadius: 12, borderWidth: 1.5, borderColor: '#F5B82E', alignItems: 'center', justifyContent: 'center' }
 });
+
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  render() {
+    if (this.state.error) {
+      return (
+        <SafeAreaView style={[styles.container, styles.center, { backgroundColor: '#070707', padding: 24 }]}>
+          <Text style={{ color: '#F5B82E', fontSize: 22, fontWeight: '900', textAlign: 'center', marginBottom: 10 }}>BrainBox</Text>
+          <Text style={{ color: '#FFFFFF', fontSize: 15, textAlign: 'center', lineHeight: 24 }}>
+            حصلت مشكلة أثناء فتح التطبيق. اقفله وافتحه تاني، ولو استمرت ابعت صورة الشاشة دي للدعم.
+          </Text>
+          <Text style={{ color: '#888888', fontSize: 11, textAlign: 'center', marginTop: 14 }}>
+            {String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)}
+          </Text>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function Root() {
+  return (
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+}
