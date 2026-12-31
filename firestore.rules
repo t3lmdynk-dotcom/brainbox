@@ -116,7 +116,13 @@ service cloud.firestore {
         && request.resource.data.location is string
         && request.resource.data.dayOffset is int
         && request.resource.data.createdAt is timestamp;
-      allow update: if false;
+      // Owner may only mark the appointment confirmed from the alarm screen.
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['confirmed', 'confirmedAt'])
+        && request.resource.data.confirmed is bool
+        && request.resource.data.confirmedAt is timestamp;
     }
 
     match /{document=**} {

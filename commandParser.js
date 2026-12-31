@@ -154,6 +154,9 @@ export function analyzeCommand(text, now = new Date()) {
   let target = null;
   if (relativeMinutes != null) {
     target = new Date(now.getTime() + relativeMinutes * 60000);
+    // Snap to the exact minute shown to the user (01:29 means 01:29:00),
+    // so the reminder never fires in the previous minute.
+    target.setSeconds(0, 0);
   } else if (clock) {
     const build = (extraDays, hour) => {
       const d = new Date(now);
@@ -186,6 +189,7 @@ export function analyzeCommand(text, now = new Date()) {
       target.setHours(9, 0, 0, 0);
     } else {
       target = new Date(now.getTime() + 60 * 60000);
+      target.setSeconds(0, 0);
     }
   }
 

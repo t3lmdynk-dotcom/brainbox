@@ -1,11 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
-  ScrollView, Modal, SafeAreaView, StatusBar, I18nManager, Animated, Dimensions
+  ScrollView, Modal, SafeAreaView, StatusBar, I18nManager, Animated, Dimensions,
+  Platform, Vibration, Linking
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import * as Notifications from 'expo-notifications';
+import { Audio } from 'expo-av';
+import notifee, {
+  AndroidImportance, AndroidCategory, AndroidVisibility,
+  AndroidNotificationSetting, TriggerType, AlarmType, EventType,
+} from '@notifee/react-native';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -23,13 +28,102 @@ import {
 } from 'firebase/firestore';
 
 I18nManager.allowRTL(true);
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+
+// ---- Full-screen reminder alarms (Notifee) ----
+const ALARM_CHANNEL_ID = 'brainbox-alarms-v1';
+const REMINDER_CHANNEL_ID = 'brainbox-reminders-v1';
+
+async function ensureAlarmChannel() {
+  if (Platform.OS !== 'android') return ALARM_CHANNEL_ID;
+  return notifee.createChannel({
+    id: ALARM_CHANNEL_ID,
+    name: 'BrainBox reminders',
+    importance: AndroidImportance.HIGH,
+    sound: 'alarm',
+    vibration: true,
+    vibrationPattern: [300, 600, 300, 600],
+    visibility: AndroidVisibility.PUBLIC,
+    bypassDnd: true,
+  });
+}
+
+async function ensureReminderChannel() {
+  if (Platform.OS !== 'android') return REMINDER_CHANNEL_ID;
+  return notifee.createChannel({
+    id: REMINDER_CHANNEL_ID,
+    name: 'BrainBox appointment reminders',
+    importance: AndroidImportance.DEFAULT,
+    sound: 'default',
+    vibration: true,
+    visibility: AndroidVisibility.PUBLIC,
+  });
+}
+
+// Exact-alarm trigger: fires at the timestamp, never before it. Falls back
+// to inexact only if the exact-alarm permission has not been granted yet.
+async function createExactTrigger(notification, timestamp) {
+  try {
+    return await notifee.createTriggerNotification(notification, {
+      type: TriggerType.TIMESTAMP,
+      timestamp,
+      alarmManager: { type: AlarmType.SET_EXACT_AND_ALLOW_WHILE_IDLE },
+    });
+  } catch (e) {
+    return notifee.createTriggerNotification(notification, {
+      type: TriggerType.TIMESTAMP,
+      timestamp,
+      alarmManager: { type: AlarmType.SET_AND_ALLOW_WHILE_IDLE },
+    });
+  }
+}
+
+// Normal heads-up reminder (used 30 and 5 minutes before the appointment).
+async function scheduleReminderNotification({ title, body, timestamp, data }) {
+  const channelId = await ensureReminderChannel();
+  return createExactTrigger({
+    title,
+    body,
+    data: { type: 'reminder', title, body, time: String(timestamp), ...(data || {}) },
+    android: {
+      channelId,
+      importance: AndroidImportance.DEFAULT,
+      category: AndroidCategory.REMINDER,
+      visibility: AndroidVisibility.PUBLIC,
+      sound: 'default',
+      pressAction: { id: 'default', launchActivity: 'default' },
+    },
+    ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
+  }, timestamp);
+}
+
+// Schedules the at-time alarm: fires at the exact timestamp (never early),
+// plays the alarm sound, vibrates, and launches the app full-screen.
+async function scheduleAlarmNotification({ title, body, timestamp, data }) {
+  const channelId = await ensureAlarmChannel();
+  const notification = {
+    title,
+    body,
+    data: { type: 'alarm', title, body, time: String(timestamp), ...(data || {}) },
+    android: {
+      channelId,
+      importance: AndroidImportance.HIGH,
+      category: AndroidCategory.ALARM,
+      visibility: AndroidVisibility.PUBLIC,
+      sound: 'alarm',
+      vibrationPattern: [300, 600, 300, 600, 300, 600],
+      ongoing: true,
+      autoCancel: false,
+      pressAction: { id: 'default', launchActivity: 'default' },
+      fullScreenAction: { id: 'default', launchActivity: 'default' },
+    },
+    ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
+  };
+  return createExactTrigger(notification, timestamp);
+}
+
+// Required by Notifee: registered at top level. Pressing/full-screen
+// launching the alarm opens the activity, where the alarm screen is shown.
+notifee.onBackgroundEvent(async () => {});
 
 const firebaseConfig = {
   apiKey: "AIzaSyBHnevCzykFzsone7v1fwiPcFNTpMEk05A",
@@ -116,6 +210,26 @@ const STRINGS = {
     resetSent: 'بعتنا لك رابط تغيير كلمة المرور على إيميلك.',
     noVoice: 'خلصت الفويس المتاح. اطلب هدية من الإدارة أو رقّي باقتك عشان تكمل.',
     noVoiceShort: 'خلصت الفويس المتاح.', writeTitle: 'اكتب عنوان الأول.',
+    termsTitle: 'شروط الاستخدام وسياسة الخصوصية',
+    termsAgreeCheck: 'قرأت شروط الاستخدام وسياسة الخصوصية وأوافق عليها',
+    termsAgreeBtn: 'موافقة ومتابعة',
+    termsSections: [
+      ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
+      ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
+      ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة.'],
+      ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
+      ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
+    ],
+    alarmNow: 'موعدك الآن', confirmAlarm: 'تأكيد', postponeAlarm: 'تأجيل', cancelAlarm: 'إلغاء',
+    snoozeMinutes: (n) => `${n} دقائق`,
+    reminderBefore: (n, time) => `موعدك بعد ${n} دقيقة (${time})`,
+    confirmedBadge: 'مؤكد ✓',
+    exactAlarm: 'التنبيه في الموعد بالظبط',
+    exactAlarmOn: 'مفعّل', exactAlarmOff: 'غير مفعّل — اضغط للتفعيل',
+    fullScreenAlarm: 'تنبيه بملء الشاشة وبصوت',
+    fullScreenNote: 'لو التنبيه ما ظهرش بملء الشاشة، فعّل إذن التنبيهات بملء الشاشة من إعدادات التطبيق في جهازك.',
+    openAppSettings: 'فتح إعدادات التطبيق',
   },
   en: {
     slogan: 'Speak, and we will remind you', loginSub: 'Your voice assistant for tasks and appointments',
@@ -166,6 +280,26 @@ const STRINGS = {
     resetSent: 'We sent a password reset link to your email.',
     noVoice: 'You are out of voice credits. Ask admin for a gift or upgrade your plan.',
     noVoiceShort: 'You are out of voice credits.', writeTitle: 'Write a title first.',
+    termsTitle: 'Terms of Use & Privacy Policy',
+    termsAgreeCheck: 'I have read and agree to the Terms of Use and Privacy Policy',
+    termsAgreeBtn: 'Agree & Continue',
+    termsSections: [
+      ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
+      ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
+      ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Speech is converted to text by your device speech service. We never sell your data.'],
+      ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
+      ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
+    ],
+    alarmNow: 'Your appointment is now', confirmAlarm: 'Confirm', postponeAlarm: 'Postpone', cancelAlarm: 'Cancel',
+    snoozeMinutes: (n) => `${n} min`,
+    reminderBefore: (n, time) => `Your appointment is in ${n} minutes (${time})`,
+    confirmedBadge: 'Confirmed ✓',
+    exactAlarm: 'Reminders exactly on time',
+    exactAlarmOn: 'Enabled', exactAlarmOff: 'Not enabled — tap to enable',
+    fullScreenAlarm: 'Full-screen reminder with sound',
+    fullScreenNote: 'If a reminder does not appear full-screen, enable the full-screen notifications permission in your device app settings.',
+    openAppSettings: 'Open app settings',
   },
 };
 
@@ -198,6 +332,9 @@ function App() {
     AsyncStorage.getItem('brainbox-language').then((v) => {
       if (v === 'en' || v === 'ar') setLanguage(v);
     }).catch(() => {});
+    AsyncStorage.getItem('brainbox-terms-v1')
+      .then((v) => setTermsAccepted(Boolean(v)))
+      .catch(() => setTermsAccepted(false));
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
 
@@ -227,6 +364,14 @@ function App() {
   const [manualText, setManualText] = useState('');
   const [aiPreview, setAiPreview] = useState(null);
   const [notice, setNotice] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(null); // null = loading
+  const [termsChecked, setTermsChecked] = useState(false);
+  const [showTerms, setShowTerms] = useState(false);
+  const [activeAlarm, setActiveAlarm] = useState(null);
+  const [showSnoozeOptions, setShowSnoozeOptions] = useState(false);
+  const [exactAlarmEnabled, setExactAlarmEnabled] = useState(true);
+  const alarmSoundRef = useRef(null);
+  const drawerAnim = useRef(new Animated.Value(0)).current;
 
   useSpeechRecognitionEvent('result', (event) => {
     const text = event.results[0]?.transcript || '';
@@ -239,13 +384,134 @@ function App() {
   useSpeechRecognitionEvent('end', () => setIsRecording(false));
 
   useEffect(() => {
-    Notifications.requestPermissionsAsync().catch(() => {});
+    (async () => {
+      try {
+        await notifee.requestPermission();
+        await ensureAlarmChannel();
+        await ensureReminderChannel();
+        const settings = await notifee.getNotificationSettings();
+        if (settings && settings.android) {
+          setExactAlarmEnabled(settings.android.alarm === AndroidNotificationSetting.ENABLED);
+        }
+      } catch (e) {}
+    })();
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
     });
     return unsub;
   }, []);
+
+  // Show the full-screen alarm UI whenever a reminder fires / is opened.
+  useEffect(() => {
+    const showFrom = (notification) => {
+      if (!notification || !notification.data || notification.data.type !== 'alarm') return;
+      setShowSnoozeOptions(false);
+      setActiveAlarm({
+        id: notification.id,
+        appointmentId: notification.data.appointmentId || '',
+        title: notification.data.title || notification.title || '',
+        body: notification.data.body || notification.body || '',
+        time: Number(notification.data.time) || Date.now(),
+      });
+    };
+    notifee.getInitialNotification().then((initial) => {
+      if (initial) showFrom(initial.notification);
+    }).catch(() => {});
+    const unsubscribe = notifee.onForegroundEvent(({ type, detail }) => {
+      if (type === EventType.DELIVERED || type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+        showFrom(detail.notification);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Alarm sound + vibration while the alarm screen is up (auto-silence 2 min).
+  useEffect(() => {
+    if (!activeAlarm) return undefined;
+    let cancelled = false;
+    Vibration.vibrate([0, 600, 400, 600, 400], true);
+    (async () => {
+      try {
+        await Audio.setAudioModeAsync({
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: false,
+          playThroughEarpieceAndroid: false,
+          staysActiveInBackground: true,
+        });
+        const { sound } = await Audio.Sound.createAsync(
+          require('./assets/alarm.wav'),
+          { isLooping: true, volume: 1.0, shouldPlay: true }
+        );
+        if (cancelled) { sound.unloadAsync().catch(() => {}); return; }
+        alarmSoundRef.current = sound;
+      } catch (e) {}
+    })();
+    const silence = setTimeout(() => {
+      Vibration.cancel();
+      if (alarmSoundRef.current) alarmSoundRef.current.stopAsync().catch(() => {});
+    }, 120000);
+    return () => {
+      cancelled = true;
+      clearTimeout(silence);
+      Vibration.cancel();
+      if (alarmSoundRef.current) {
+        alarmSoundRef.current.stopAsync().catch(() => {});
+        alarmSoundRef.current.unloadAsync().catch(() => {});
+        alarmSoundRef.current = null;
+      }
+    };
+  }, [activeAlarm]);
+
+  const closeAlarm = async () => {
+    if (activeAlarm && activeAlarm.id) {
+      await notifee.cancelNotification(activeAlarm.id).catch(() => {});
+    }
+    setShowSnoozeOptions(false);
+    setActiveAlarm(null);
+  };
+
+  // تأكيد: close the alarm and mark the appointment confirmed.
+  const confirmAlarm = async () => {
+    if (activeAlarm && activeAlarm.appointmentId) {
+      await updateDoc(doc(db, 'appointments', activeAlarm.appointmentId), {
+        confirmed: true,
+        confirmedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    await closeAlarm();
+  };
+
+  // تأجيل: re-fire the full-screen alarm after the chosen minutes.
+  const postponeAlarm = async (minutes) => {
+    if (!activeAlarm) return;
+    const when = Date.now() + minutes * 60000;
+    const d = new Date(when);
+    const time24 = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    await scheduleAlarmNotification({
+      title: `⏰ ${activeAlarm.title}`,
+      body: t.notifBody(time24),
+      timestamp: when,
+      data: { title: activeAlarm.title, appointmentId: activeAlarm.appointmentId || '' },
+    }).catch(() => {});
+    await closeAlarm();
+  };
+
+  // إلغاء: close without confirming.
+  const cancelAlarm = async () => { await closeAlarm(); };
+
+  const acceptTerms = async () => {
+    await AsyncStorage.setItem('brainbox-terms-v1', new Date().toISOString()).catch(() => {});
+    setTermsAccepted(true);
+  };
+
+  // Drawer slide-in from the language's side (right in Arabic, left in English).
+  useEffect(() => {
+    if (showDrawer) {
+      drawerAnim.setValue(0);
+      Animated.timing(drawerAnim, { toValue: 1, duration: 240, useNativeDriver: true }).start();
+    }
+  }, [showDrawer, drawerAnim]);
 
   useEffect(() => {
     if (!user) return;
@@ -374,18 +640,39 @@ function App() {
       let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
       const tm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((aiPreview.time24 || '').trim());
       if (tm) trigger.setHours(parseInt(tm[1], 10), parseInt(tm[2], 10), 0, 0);
+      // Fire exactly at the start of the displayed minute — never a
+      // minute (or seconds) early.
+      trigger.setSeconds(0, 0);
       const time24 = `${String(trigger.getHours()).padStart(2, '0')}:${String(trigger.getMinutes()).padStart(2, '0')}`;
       const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
       const dayOffset = Math.max(0, Math.round((startOf(trigger) - startOf(new Date())) / 86400000));
-      await addDoc(collection(db, 'appointments'), {
+      const apptRef = await addDoc(collection(db, 'appointments'), {
         uid: user.uid, title, time24, time: time24,
         period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
         location: '', dayOffset, createdAt: serverTimestamp()
       });
       if (notifsEnabled && trigger.getTime() > Date.now()) {
-        await Notifications.scheduleNotificationAsync({
-          content: { title: `⏰ ${title}`, body: t.notifBody(time24), sound: true },
-          trigger,
+        const at = trigger.getTime();
+        const nowMs = Date.now();
+        // Normal reminders 30 and 5 minutes before (only if still ahead),
+        // then the full-screen alarm exactly at the appointment time.
+        // All use exact alarms, so none of them fires before its time.
+        for (const mins of [30, 5]) {
+          const when = at - mins * 60000;
+          if (when > nowMs) {
+            await scheduleReminderNotification({
+              title: `⏰ ${title}`,
+              body: t.reminderBefore(mins, time24),
+              timestamp: when,
+              data: { title, appointmentId: apptRef.id },
+            });
+          }
+        }
+        await scheduleAlarmNotification({
+          title: `⏰ ${title}`,
+          body: t.notifBody(time24),
+          timestamp: at,
+          data: { title, appointmentId: apptRef.id },
         });
       }
       setActiveTab('appointments');
@@ -406,11 +693,107 @@ function App() {
   const fg = isDark ? '#FFFFFF' : '#1A160E';
   const muted = isDark ? '#B8AE9C' : '#6B6252';
 
-  if (!authReady) {
+  const alarmDate = activeAlarm ? new Date(activeAlarm.time) : null;
+  const alarmTimeLabel = alarmDate
+    ? `${String(alarmDate.getHours()).padStart(2, '0')}:${String(alarmDate.getMinutes()).padStart(2, '0')}`
+    : '';
+
+  // Full-screen alarm UI shown when a reminder fires.
+  const alarmModal = (
+    <Modal visible={!!activeAlarm} animationType="fade" onRequestClose={cancelAlarm}>
+      <View style={[styles.alarmWrap, { direction: dir }]}>
+        <StatusBar barStyle="light-content" />
+        <Image source={require('./assets/icon.png')} style={styles.alarmLogo} resizeMode="contain" />
+        <Text style={styles.alarmNow}>{t.alarmNow}</Text>
+        <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
+        <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
+        <TouchableOpacity onPress={confirmAlarm} style={styles.alarmDismissBtn}>
+          <Ionicons name="checkmark-circle" size={24} color="#000" />
+          <Text style={styles.alarmDismissText}>{t.confirmAlarm}</Text>
+        </TouchableOpacity>
+        {showSnoozeOptions ? (
+          <View style={styles.alarmSnoozeRow}>
+            {[5, 10, 15, 30].map((n) => (
+              <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
+                <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : (
+          <View style={styles.alarmBtnRow}>
+            <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmSnoozeBtn}>
+              <Text style={styles.alarmSnoozeText}>{t.postponeAlarm}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={cancelAlarm} style={styles.alarmCancelBtn}>
+              <Text style={styles.alarmCancelText}>{t.cancelAlarm}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
+
+  const termsBody = (
+    <View>
+      {t.termsSections.map(([head, body]) => (
+        <View key={head} style={{ marginBottom: 16 }}>
+          <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, textAlign: align, marginBottom: 5 }}>{head}</Text>
+          <Text style={{ color: '#EDE6D6', fontSize: 13.5, lineHeight: 22, textAlign: align }}>{body}</Text>
+        </View>
+      ))}
+    </View>
+  );
+
+  if (!authReady || termsAccepted === null) {
     return (
       <View style={[styles.center, { flex: 1, backgroundColor: '#070707' }]}>
         <LogoName size={72} fontSize={30} />
+        {alarmModal}
       </View>
+    );
+  }
+
+  // First launch: terms must be accepted before entering the app.
+  if (!termsAccepted) {
+    return (
+      <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
+        <StatusBar barStyle="light-content" />
+        <View style={{ alignItems: 'center', paddingTop: 22, paddingHorizontal: 22 }}>
+          <Image source={require('./assets/icon.png')} style={{ width: 84, height: 84 }} resizeMode="contain" />
+          <Text style={{ fontSize: 26, fontWeight: '900', marginTop: 4 }}>
+            <Text style={{ color: '#FFFFFF' }}>Brain</Text>
+            <Text style={{ color: GOLD }}>Box</Text>
+          </Text>
+          <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '900', textAlign: 'center', marginTop: 14 }}>
+            {t.termsTitle}
+          </Text>
+          <View style={[styles.optionRow, { marginTop: 14, justifyContent: 'center' }]}>
+            {[{ id: 'ar', label: 'العربية' }, { id: 'en', label: 'English' }].map(o => (
+              <TouchableOpacity key={o.id} onPress={() => changeLanguage(o.id)}
+                style={[styles.optionChip, { backgroundColor: '#14110A' }, language === o.id && styles.optionChipActive]}>
+                <Text style={{ color: language === o.id ? '#000' : '#FFFFFF', fontWeight: '800' }}>{o.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 22, paddingVertical: 18 }}>
+          {termsBody}
+        </ScrollView>
+        <View style={{ paddingHorizontal: 22, paddingBottom: 24 }}>
+          <TouchableOpacity onPress={() => setTermsChecked(!termsChecked)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+            <Ionicons name={termsChecked ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13.5, flex: 1, textAlign: align, lineHeight: 20 }}>
+              {t.termsAgreeCheck}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={acceptTerms} disabled={!termsChecked}
+            style={[styles.goldBtn, !termsChecked && { opacity: 0.4 }]}>
+            <Text style={styles.goldBtnText}>{t.termsAgreeBtn}</Text>
+          </TouchableOpacity>
+        </View>
+        {alarmModal}
+      </SafeAreaView>
     );
   }
 
@@ -468,6 +851,7 @@ function App() {
             </TouchableOpacity>
           </View>
         </ScrollView>
+        {alarmModal}
       </SafeAreaView>
     );
   }
@@ -506,25 +890,50 @@ function App() {
     <SafeAreaView style={[styles.container, { backgroundColor: bg, direction: dir }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => setShowDrawer(true)} style={styles.iconBtn}>
-          <Ionicons name="menu" size={26} color={GOLD} />
-        </TouchableOpacity>
-        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Image source={require('./assets/icon.png')} style={{width:34,height:34,borderRadius:17,borderWidth:1.5,borderColor:GOLD}} /><Text style={{fontSize:22,fontWeight:'900'}}><Text style={{color:'#FFFFFF'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {isAdmin && (
-            <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
-              <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>Admin</Text>
-            </TouchableOpacity>
-          )}
-        </View>
+      <View style={[styles.header, { direction: 'ltr' }]}>
+        {isRTL ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 38 }}>
+            {isAdmin && (
+              <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
+                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>Admin</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        ) : (
+          <TouchableOpacity onPress={() => setShowDrawer(true)} style={styles.iconBtn}>
+            <Ionicons name="menu" size={26} color={GOLD} />
+          </TouchableOpacity>
+        )}
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Image source={require('./assets/icon.png')} style={{width:34,height:34,borderRadius:17,borderWidth:1.5,borderColor:GOLD}} /><Text style={{fontSize:22,fontWeight:'900'}}><Text style={{color: isDark ? '#FFFFFF' : '#1A160E'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
+        {isRTL ? (
+          <TouchableOpacity onPress={() => setShowDrawer(true)} style={styles.iconBtn}>
+            <Ionicons name="menu" size={26} color={GOLD} />
+          </TouchableOpacity>
+        ) : (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 38, justifyContent: 'flex-end' }}>
+            {isAdmin && (
+              <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
+                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>Admin</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
       </View>
 
       {/* Side menu */}
       <Modal visible={showDrawer} transparent animationType="fade" onRequestClose={() => setShowDrawer(false)}>
-        <View style={[styles.drawerBackdrop, { direction: dir }]}>
+        <View style={[styles.drawerBackdrop, { direction: 'ltr', flexDirection: isRTL ? 'row' : 'row-reverse' }]}>
           <TouchableOpacity style={{ flex: 1 }} onPress={() => setShowDrawer(false)} />
-          <View style={styles.drawer}>
+          <Animated.View style={[styles.drawer, { direction: dir,
+            borderLeftWidth: isRTL ? 1 : 0,
+            borderRightWidth: isRTL ? 0 : 1,
+            transform: [{
+              translateX: drawerAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [isRTL ? 340 : -340, 0],
+              }),
+            }],
+          }]}>
             <View style={styles.drawerHead}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.drawerGreeting, { textAlign: align }]}>{t.hello}, {displayName}</Text>
@@ -557,7 +966,7 @@ function App() {
               <Ionicons name="log-out-outline" size={22} color="#EF4444" />
               <Text style={[styles.drawerItemText, { color: '#EF4444' }]}>{t.logout}</Text>
             </TouchableOpacity>
-          </View>
+          </Animated.View>
         </View>
       </Modal>
 
@@ -716,6 +1125,7 @@ function App() {
                     <Text style={{ color: fg, fontWeight: '800', fontSize: 15 }}>{ap.title}</Text>
                     <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 13 }}>
                       ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {ap.time24} {ap.period === 'صباحًا' ? t.am : ap.period === 'مساءً' ? t.pm : (ap.period || '')}
+                      {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
                     </Text>
                   </View>
                   <Ionicons name="notifications-outline" size={22} color={GOLD} />
@@ -824,6 +1234,42 @@ function App() {
             <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>Cairo, Egypt</Text>
           </TouchableOpacity>
 
+          <TouchableOpacity
+            onPress={async () => {
+              if (!exactAlarmEnabled) {
+                await notifee.openAlarmPermissionSettings().catch(() => {});
+              }
+            }}
+            style={[styles.card, styles.listCard, { backgroundColor: card, marginTop: 18 }]}>
+            <Ionicons name={exactAlarmEnabled ? 'alarm' : 'alarm-outline'} size={24} color={exactAlarmEnabled ? '#10B981' : '#EF4444'} />
+            <View style={{ flex: 1, marginHorizontal: 10 }}>
+              <Text style={{ color: fg, fontWeight: '700', textAlign: align }}>{t.exactAlarm}</Text>
+              <Text style={{ color: muted, fontWeight: '700', fontSize: 12, textAlign: align, marginTop: 3 }}>
+                {exactAlarmEnabled ? t.exactAlarmOn : t.exactAlarmOff}
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Ionicons name="expand-outline" size={24} color={GOLD} />
+              <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>{t.fullScreenAlarm}</Text>
+            </View>
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 12, lineHeight: 19, textAlign: align, marginTop: 8 }}>
+              {t.fullScreenNote}
+            </Text>
+            <TouchableOpacity onPress={() => Linking.openSettings().catch(() => {})}
+              style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
+              <Text style={styles.goldBtnText}>{t.openAppSettings}</Text>
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity onPress={() => setShowTerms(true)}
+            style={[styles.card, styles.listCard, { backgroundColor: card }]}>
+            <Ionicons name="document-text-outline" size={24} color={GOLD} />
+            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>{t.termsTitle}</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity onPress={() => setActiveTab('home')} style={[styles.goldBtn, { marginTop: 22 }]}>
             <Text style={styles.goldBtnText}>{t.confirmSave}</Text>
           </TouchableOpacity>
@@ -878,6 +1324,24 @@ function App() {
           </View>
         </View>
       </Modal>
+
+      {/* Terms modal (from Settings) */}
+      <Modal visible={showTerms} animationType="slide" onRequestClose={() => setShowTerms(false)}>
+        <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18 }}>
+            <TouchableOpacity onPress={() => setShowTerms(false)} style={styles.drawerClose}>
+              <Ionicons name="close" size={24} color={GOLD} />
+            </TouchableOpacity>
+            <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 16, flex: 1, textAlign: 'center' }}>{t.termsTitle}</Text>
+            <View style={{ width: 38 }} />
+          </View>
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
+            {termsBody}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {alarmModal}
 
       {/* Bottom tab bar: 4 buttons */}
       <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09' }]}>
@@ -1066,6 +1530,36 @@ const styles = StyleSheet.create({
   },
   recordText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   vipLine: { color: GOLD, fontSize: 12, fontWeight: '800' },
+  alarmWrap: {
+    flex: 1, backgroundColor: '#070707', alignItems: 'center', justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  alarmLogo: { width: 120, height: 120, marginBottom: 18 },
+  alarmNow: { color: GOLD, fontSize: 20, fontWeight: '900', textAlign: 'center' },
+  alarmTime: { color: '#FFFFFF', fontSize: 64, fontWeight: '900', textAlign: 'center', marginVertical: 8 },
+  alarmTitle: { color: '#FFFFFF', fontSize: 26, fontWeight: '900', textAlign: 'center', lineHeight: 38, marginBottom: 36 },
+  alarmDismissBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
+    backgroundColor: GOLD, borderRadius: 30, paddingVertical: 18, paddingHorizontal: 44,
+    width: '100%', elevation: 10,
+  },
+  alarmDismissText: { color: '#000', fontWeight: '900', fontSize: 19 },
+  alarmBtnRow: { flexDirection: 'row', gap: 12, width: '100%', marginTop: 16 },
+  alarmSnoozeBtn: {
+    flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 30,
+    paddingVertical: 15, alignItems: 'center',
+  },
+  alarmCancelBtn: {
+    flex: 1, borderWidth: 1.5, borderColor: 'rgba(239,68,68,0.7)', borderRadius: 30,
+    paddingVertical: 15, alignItems: 'center',
+  },
+  alarmCancelText: { color: '#EF4444', fontWeight: '900', fontSize: 16 },
+  alarmSnoozeRow: { flexDirection: 'row', gap: 10, width: '100%', marginTop: 16 },
+  alarmSnoozeChip: {
+    flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 24,
+    paddingVertical: 14, alignItems: 'center',
+  },
+  alarmSnoozeText: { color: GOLD, fontWeight: '900', fontSize: 16 },
 });
 
 class ErrorBoundary extends React.Component {
