@@ -1,0 +1,126 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.email == 't3lmdynk@gmail.com';
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function validInitialUser(uid) {
+      let d = request.resource.data;
+      return isSelf(uid)
+        && d.keys().hasOnly([
+          'email', 'displayName', 'role', 'isUnlimitedVip',
+          'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt'
+        ])
+        && d.email == request.auth.token.email
+        && d.displayName is string
+        && d.displayName.size() <= 100
+        && d.role == (isOwner() ? 'admin' : 'user')
+        && d.isUnlimitedVip == isOwner()
+        && d.voiceCredits == 100
+        && d.notificationsEnabled == true
+        && d.pendingGift == 0
+        && d.createdAt is timestamp;
+    }
+
+    function validSelfUserUpdate() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let changed = after.diff(before).affectedKeys();
+      return changed.hasOnly([
+          'displayName', 'voiceCredits', 'notificationsEnabled', 'pendingGift'
+        ])
+        && (!changed.hasAny(['displayName'])
+          || (after.displayName is string && after.displayName.size() <= 100))
+        && (!changed.hasAny(['voiceCredits'])
+          || after.voiceCredits == before.get('voiceCredits', 100) - 1)
+        && (!changed.hasAny(['notificationsEnabled'])
+          || after.notificationsEnabled is bool)
+        && (!changed.hasAny(['pendingGift'])
+          || after.pendingGift == 0);
+    }
+
+    function validOwnerUserUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+          'role', 'isUnlimitedVip', 'voiceCredits',
+          'notificationsEnabled', 'pendingGift'
+        ])
+        && (!changed.hasAny(['role'])
+          || request.resource.data.role in ['user', 'admin'])
+        && (!changed.hasAny(['isUnlimitedVip'])
+          || request.resource.data.isUnlimitedVip is bool)
+        && (!changed.hasAny(['voiceCredits'])
+          || (request.resource.data.voiceCredits is int
+            && request.resource.data.voiceCredits >= 0))
+        && (!changed.hasAny(['notificationsEnabled'])
+          || request.resource.data.notificationsEnabled is bool)
+        && (!changed.hasAny(['pendingGift'])
+          || (request.resource.data.pendingGift is int
+            && request.resource.data.pendingGift >= 0));
+    }
+
+    match /users/{uid} {
+      allow get: if isSelf(uid) || isOwner();
+      allow list: if isOwner();
+      allow create: if validInitialUser(uid);
+      allow update: if (isSelf(uid) && validSelfUserUpdate())
+        || (isOwner() && validOwnerUserUpdate());
+      allow delete: if false;
+    }
+
+    match /tasks/{taskId} {
+      allow read, delete: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'uid', 'title', 'completed', 'createdAt'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 500
+        && request.resource.data.completed == false
+        && request.resource.data.createdAt is timestamp;
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['completed'])
+        && request.resource.data.completed is bool;
+    }
+
+    match /appointments/{appointmentId} {
+      allow read, delete: if signedIn()
+        && resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'uid', 'title', 'time24', 'time', 'period',
+          'location', 'dayOffset', 'createdAt'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 500
+        && request.resource.data.time24 is string
+        && request.resource.data.time is string
+        && request.resource.data.period is string
+        && request.resource.data.location is string
+        && request.resource.data.dayOffset is int
+        && request.resource.data.createdAt is timestamp;
+      allow update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
