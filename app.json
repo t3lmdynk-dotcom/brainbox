@@ -1,15 +1,17 @@
 {
   "expo": {
-    "name": "BrainBox V2",
+    "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "orientation": "portrait",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "extra": {
       "eas": {
         "projectId": "61b362c1-9642-405f-a899-0b0869eca6b4"
-      }
+      },
+      "googleAndroidClientId": "",
+      "googleWebClientId": ""
     },
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -26,7 +28,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
@@ -55,6 +57,7 @@
         }
       ]
     ],
-    "icon": "./assets/icon.png"
+    "icon": "./assets/icon.png",
+    "scheme": "brainbox"
   }
 }
