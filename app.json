@@ -3,15 +3,15 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.0.2",
+    "version": "2.0.3",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
       "eas": {
         "projectId": "61b362c1-9642-405f-a899-0b0869eca6b4"
       },
-      "googleAndroidClientId": "",
-      "googleWebClientId": ""
+      "googleAndroidClientId": "575899552046-2uhj4pvg2qfetbk9joi6869m88756mmk.apps.googleusercontent.com",
+      "googleWebClientId": "575899552046-8vpt4eb7u3cctfulbo81bn0gkd0i429k.apps.googleusercontent.com"
     },
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -28,7 +28,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
