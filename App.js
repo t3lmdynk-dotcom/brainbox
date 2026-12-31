@@ -12,6 +12,7 @@ import notifee, {
   AndroidNotificationSetting, TriggerType, AlarmType, EventType,
 } from '@notifee/react-native';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
+import mobileAds, { RewardedAd, RewardedAdEventType, AdEventType, TestIds } from 'react-native-google-mobile-ads';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
@@ -24,7 +25,7 @@ import {
 import { analyzeCommand as parseCommand } from './commandParser';
 import {
   getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, setDoc,
-  query, where, onSnapshot, serverTimestamp
+  query, where, onSnapshot, serverTimestamp, increment
 } from 'firebase/firestore';
 
 I18nManager.allowRTL(true);
@@ -147,6 +148,18 @@ if (GOOGLE_CONFIGURED) {
   GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID, offlineAccess: false });
 }
 
+// ---- BrainBox business model ----
+// Free app: new users start with a 50-voice trial. After that, +10 voice
+// credits per rewarded video, or unlimited for 100 EGP / 6 months.
+const FREE_TRIAL_CREDITS = 50;
+const REWARDED_CREDITS = 10;
+const UNLIMITED_PRICE_EGP = 100;
+const UNLIMITED_MONTHS = 6;
+// TODO (Mohamed): replace with the real AdMob rewarded unit ID from the
+// AdMob console (app.json > expo.extra.admobRewardedUnitId). Until then the
+// Google test ad unit is used, so ads show but earn nothing.
+const REWARDED_AD_UNIT_ID = extra.admobRewardedUnitId || TestIds.REWARDED;
+
 function LogoName({ size = 34, fontSize = 20 }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -186,7 +199,24 @@ const STRINGS = {
     remainingTasks: 'مهام متبقية', completedTasks: 'مهام مكتملة', todayAppts: 'مواعيد اليوم',
     currentPlan: 'الباقة الحالية', basic: 'الأساسية', voiceBalance: 'رصيد الفويس',
     unlimited: 'غير محدود',
-    plansSoon: 'الباقات المدفوعة هتتفعّل قريبًا، وحسابك الحالي شغال زي ما هو.',
+    plansSoon: 'الدفع هيتفعّل قريبًا، وتقدر دلوقتي تزوّد رصيدك بمشاهدة فيديو.',
+    freeTrial: 'التطبيق مجاني، وأول تجربة ليك 50 فويس. كل أمر صوتي بيخصم 1 فويس.',
+    watchAdBtn: 'شاهد فيديو +10 فويس',
+    watchAdDesc: 'شاهد فيديو إعلاني كامل وخد 10 فويس إضافية.',
+    unlimitedPlan: 'الاشتراك المفتوح',
+    unlimitedDesc: 'فويس غير محدود لمدة 6 شهور.',
+    priceEgp: '100 جنيه / 6 شهور',
+    subscribeBtn: 'اشترك دلوقتي',
+    paymentSoon: 'الدفع هيتفعّل قريبًا. لحد ما يشتغل، تقدر تزوّد رصيدك بمشاهدة فيديو +10 فويس.',
+    subActive: 'اشتراكك المفتوح شغال',
+    subUntil: (d) => `ينتهي في ${d}`,
+    subNone: 'مش مشترك في الباقة المفتوحة.',
+    adLoading: 'بنجهز الفيديو...',
+    adRewarded: 'مبروك! اتضاف 10 فويس لرصيدك 🎉',
+    adNotReady: 'الفيديو مش جاهز دلوقتي، حاول تاني بعد شوية.',
+    adNoReward: 'المشاهدة ما كملتش، فما اتضافتش فويس.',
+    outOfVoiceTitle: 'خلصت الفويس',
+    outOfVoiceMsg: 'شاهد فيديو وخد +10 فويس، أو اشترك في الباقة المفتوحة 100 جنيه لمدة 6 شهور.',
     appLanguage: 'لغة التطبيق', appTheme: 'مظهر التطبيق',
     darkMode: 'وضع ليلي (Black & Gold)', lightMode: 'وضع نهاري (Ivory & Gold)',
     notifications: 'التنبيهات', apptNotifs: 'تنبيهات المواعيد',
@@ -208,7 +238,7 @@ const STRINGS = {
     googleFailed: 'دخول جوجل ما كملش، حاول تاني.',
     enterEmailFirst: 'اكتب إيميلك الأول وبعدين اضغط نسيت كلمة المرور.',
     resetSent: 'بعتنا لك رابط تغيير كلمة المرور على إيميلك.',
-    noVoice: 'خلصت الفويس المتاح. اطلب هدية من الإدارة أو رقّي باقتك عشان تكمل.',
+    noVoice: 'خلصت الفويس المتاح. شاهد فيديو +10 فويس أو اشترك في الباقة المفتوحة عشان تكمل.',
     noVoiceShort: 'خلصت الفويس المتاح.', writeTitle: 'اكتب عنوان الأول.',
     termsTitle: 'شروط الاستخدام وسياسة الخصوصية',
     termsAgreeCheck: 'قرأت شروط الاستخدام وسياسة الخصوصية وأوافق عليها',
@@ -217,7 +247,7 @@ const STRINGS = {
       ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
       ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
       ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
-      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
       ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
       ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
     ],
@@ -256,7 +286,24 @@ const STRINGS = {
     remainingTasks: 'Remaining tasks', completedTasks: 'Completed tasks', todayAppts: "Today's appointments",
     currentPlan: 'Current plan', basic: 'Basic', voiceBalance: 'Voice balance',
     unlimited: 'Unlimited',
-    plansSoon: 'Paid plans are coming soon. Your current account keeps working as is.',
+    plansSoon: 'Payment is coming soon. For now you can top up by watching a video.',
+    freeTrial: 'The app is free, with a 50-voice trial. Each voice command uses 1 credit.',
+    watchAdBtn: 'Watch video +10 voice',
+    watchAdDesc: 'Watch a full rewarded video and get 10 extra voice credits.',
+    unlimitedPlan: 'Unlimited plan',
+    unlimitedDesc: 'Unlimited voice credits for 6 months.',
+    priceEgp: '100 EGP / 6 months',
+    subscribeBtn: 'Subscribe now',
+    paymentSoon: 'Payment will be enabled soon. Until then, top up by watching a video for +10 voice credits.',
+    subActive: 'Your unlimited plan is active',
+    subUntil: (d) => `Ends on ${d}`,
+    subNone: 'You are not on the unlimited plan.',
+    adLoading: 'Loading video...',
+    adRewarded: 'Congrats! 10 voice credits were added 🎉',
+    adNotReady: 'The video is not ready right now. Try again in a bit.',
+    adNoReward: 'The video was not completed, so no credits were added.',
+    outOfVoiceTitle: 'Out of voice credits',
+    outOfVoiceMsg: 'Watch a video for +10 voice credits, or subscribe to unlimited for 100 EGP / 6 months.',
     appLanguage: 'App language', appTheme: 'App theme',
     darkMode: 'Dark mode (Black & Gold)', lightMode: 'Light mode (Ivory & Gold)',
     notifications: 'Notifications', apptNotifs: 'Appointment notifications',
@@ -278,7 +325,7 @@ const STRINGS = {
     googleFailed: 'Google sign-in did not complete. Please try again.',
     enterEmailFirst: 'Enter your email first, then tap Forgot password.',
     resetSent: 'We sent a password reset link to your email.',
-    noVoice: 'You are out of voice credits. Ask admin for a gift or upgrade your plan.',
+    noVoice: 'You are out of voice credits. Watch a video for +10 or subscribe to unlimited.',
     noVoiceShort: 'You are out of voice credits.', writeTitle: 'Write a title first.',
     termsTitle: 'Terms of Use & Privacy Policy',
     termsAgreeCheck: 'I have read and agree to the Terms of Use and Privacy Policy',
@@ -287,7 +334,7 @@ const STRINGS = {
       ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
       ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
       ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
-      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Speech is converted to text by your device speech service. We never sell your data.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
       ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
       ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
     ],
@@ -324,6 +371,9 @@ function App() {
   const isRTL = language === 'ar';
   const dir = isRTL ? 'rtl' : 'ltr';
   const align = isRTL ? 'right' : 'left';
+  // Explicit row direction: 'direction' alone does not flip rows on all devices,
+  // so ordered rows start from the right in Arabic and from the left in English.
+  const rowDir = isRTL ? 'row-reverse' : 'row';
   const changeLanguage = (lang) => {
     setLanguage(lang);
     AsyncStorage.setItem('brainbox-language', lang).catch(() => {});
@@ -332,6 +382,7 @@ function App() {
     AsyncStorage.getItem('brainbox-language').then((v) => {
       if (v === 'en' || v === 'ar') setLanguage(v);
     }).catch(() => {});
+    mobileAds().initialize().catch(() => {});
     AsyncStorage.getItem('brainbox-terms-v1')
       .then((v) => setTermsAccepted(Boolean(v)))
       .catch(() => setTermsAccepted(false));
@@ -340,7 +391,11 @@ function App() {
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [isVip, setIsVip] = useState(false);
-  const [credits, setCredits] = useState(100);
+  const [credits, setCredits] = useState(FREE_TRIAL_CREDITS);
+  const [vipUntil, setVipUntil] = useState(null);
+  const [adBusy, setAdBusy] = useState(false);
+  const [planNotice, setPlanNotice] = useState('');
+  const [showOutOfVoice, setShowOutOfVoice] = useState(false);
   const [notifsEnabled, setNotifsEnabled] = useState(true);
   const [giftAmount, setGiftAmount] = useState(0);
   const [allUsers, setAllUsers] = useState([]);
@@ -522,7 +577,11 @@ function App() {
         const d = snap.data();
         const adm = owner || d.role === 'admin';
         setIsAdmin(adm);
-        setIsVip(adm || Boolean(d.isUnlimitedVip));
+        const until = d.vipUntil && typeof d.vipUntil.toMillis === 'function'
+          ? d.vipUntil.toMillis()
+          : (typeof d.vipUntil === 'number' ? d.vipUntil : null);
+        setVipUntil(until);
+        setIsVip(adm || Boolean(d.isUnlimitedVip) || (until !== null && until > Date.now()));
         if (typeof d.voiceCredits === 'number') setCredits(d.voiceCredits);
         if (typeof d.notificationsEnabled === 'boolean') setNotifsEnabled(d.notificationsEnabled);
         if (d.pendingGift > 0) setGiftAmount(d.pendingGift);
@@ -534,7 +593,7 @@ function App() {
           displayName: user.displayName || user.email?.split('@')[0] || 'User',
           role: owner ? 'admin' : 'user',
           isUnlimitedVip: owner,
-          voiceCredits: 100,
+          voiceCredits: FREE_TRIAL_CREDITS,
           notificationsEnabled: true,
           pendingGift: 0,
           createdAt: serverTimestamp()
@@ -609,9 +668,50 @@ function App() {
     } catch (e) { setAuthError(arabicAuthError(e)); }
   };
 
+  // Rewarded video: +10 voice credits, granted only after the ad reward
+  // event fires (full watch). Firestore rules allow self +10 / -1 only.
+  const watchRewardedAd = () => {
+    if (adBusy || !user) return;
+    setAdBusy(true);
+    setPlanNotice(t.adLoading);
+    let rewarded = false;
+    const ad = RewardedAd.createForAdRequest(REWARDED_AD_UNIT_ID, {
+      requestNonPersonalizedAdsOnly: true,
+    });
+    const cleanup = () => { unsubLoaded(); unsubEarned(); unsubClosed(); unsubError(); };
+    const unsubLoaded = ad.addAdEventListener(RewardedAdEventType.LOADED, () => { ad.show(); });
+    const unsubEarned = ad.addAdEventListener(RewardedAdEventType.EARNED_REWARD, async () => {
+      rewarded = true;
+      try {
+        await setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(REWARDED_CREDITS) }, { merge: true });
+        setPlanNotice(t.adRewarded);
+        setNotice('');
+      } catch (e) { setPlanNotice(t.errGeneric); }
+    });
+    const unsubClosed = ad.addAdEventListener(AdEventType.CLOSED, () => {
+      cleanup();
+      setAdBusy(false);
+      setShowOutOfVoice(false);
+      if (!rewarded) setPlanNotice(t.adNoReward);
+    });
+    const unsubError = ad.addAdEventListener(AdEventType.ERROR, () => {
+      cleanup();
+      setAdBusy(false);
+      setPlanNotice(t.adNotReady);
+    });
+    ad.load();
+  };
+
+  // Unlimited subscription (100 EGP / 6 months): UI and vipUntil logic are
+  // ready, but payment is not connected yet, so never claim success here.
+  // When payment goes live, vipUntil must be set server-side / by admin —
+  // Firestore rules do not let users grant themselves a subscription.
+  const handleSubscribe = () => { setPlanNotice(t.paymentSoon); };
+
   const toggleVoice = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (isRecording) { ExpoSpeechRecognitionModule.stop(); setIsRecording(false); return; }
+    if (!isVip && credits <= 0) { setNotice(t.noVoice); setShowOutOfVoice(true); return; }
     const perm = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
     if (!perm.granted) return;
     setTranscript('');
@@ -624,6 +724,7 @@ function App() {
     if (!isVip && credits <= 0) {
       setAiPreview(null);
       setNotice(t.noVoice);
+      setShowOutOfVoice(true);
       return;
     }
     setAiPreview(parseCommand(text));
@@ -635,7 +736,7 @@ function App() {
     if (!title) { setNotice(t.writeTitle); return; }
     if (!isVip && credits <= 0) { setNotice(t.noVoiceShort); return; }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: credits - 1 }, { merge: true });
+    if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true });
     if (aiPreview.kind === 'appointment') {
       let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
       const tm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((aiPreview.time24 || '').trim());
@@ -712,7 +813,7 @@ function App() {
           <Text style={styles.alarmDismissText}>{t.confirmAlarm}</Text>
         </TouchableOpacity>
         {showSnoozeOptions ? (
-          <View style={styles.alarmSnoozeRow}>
+          <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
             {[5, 10, 15, 30].map((n) => (
               <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
                 <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
@@ -720,7 +821,7 @@ function App() {
             ))}
           </View>
         ) : (
-          <View style={styles.alarmBtnRow}>
+          <View style={[styles.alarmBtnRow, { flexDirection: rowDir }]}>
             <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmSnoozeBtn}>
               <Text style={styles.alarmSnoozeText}>{t.postponeAlarm}</Text>
             </TouchableOpacity>
@@ -971,6 +1072,32 @@ function App() {
       </Modal>
 
       {/* Gift modal */}
+      <Modal visible={showOutOfVoice} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: card }]}>
+            <Text style={{ fontSize: 34, textAlign: 'center' }}>🎬</Text>
+            <Text style={{ color: fg, fontSize: 19, fontWeight: '900', textAlign: 'center', marginVertical: 10 }}>
+              {t.outOfVoiceTitle}
+            </Text>
+            <Text style={{ color: muted, fontWeight: '700', textAlign: 'center', lineHeight: 22, marginBottom: 16 }}>
+              {t.outOfVoiceMsg}
+            </Text>
+            <TouchableOpacity onPress={watchRewardedAd} disabled={adBusy}
+              style={[styles.goldBtn, { width: '100%', opacity: adBusy ? 0.6 : 1 }]}>
+              <Text style={styles.goldBtnText}>{adBusy ? t.adLoading : t.watchAdBtn}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => { setShowOutOfVoice(false); setActiveTab('account'); }}
+              style={[styles.goldBtn, { width: '100%', marginTop: 10, backgroundColor: 'transparent', borderWidth: 1, borderColor: GOLD }]}>
+              <Text style={[styles.goldBtnText, { color: GOLD }]}>{t.unlimitedPlan} • {t.priceEgp}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setShowOutOfVoice(false)} style={{ marginTop: 14, alignSelf: 'center' }}>
+              <Text style={{ color: muted, fontWeight: '800' }}>{t.cancel}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={giftAmount > 0} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
           <View style={[styles.card, { backgroundColor: card, padding: 24, alignItems: 'center' }]}>
@@ -1073,7 +1200,7 @@ function App() {
               placeholder={t.searchTask} placeholderTextColor="#7A7264"
               style={{ flex: 1, color: fg, textAlign: align, fontSize: 14, marginHorizontal: 8 }} />
           </View>
-          <View style={styles.filterRow}>
+          <View style={[styles.filterRow, { flexDirection: rowDir }]}>
             {[
               { id: 'all', label: t.all }, { id: 'today', label: t.today },
               { id: 'important', label: t.important }, { id: 'done', label: t.done },
@@ -1148,7 +1275,7 @@ function App() {
               <View style={[styles.progressFill, { width: `${completionRate}%` }]} />
             </View>
           </View>
-          <View style={styles.statsGrid}>
+          <View style={[styles.statsGrid, { flexDirection: rowDir }]}>
             {[
               { label: t.apptVisit, value: appointments.length, icon: 'calendar-outline' },
               { label: t.remainingTasks, value: remainingTasks, icon: 'list-outline' },
@@ -1183,7 +1310,47 @@ function App() {
               <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{isVip ? t.unlimited : credits}</Text>
             </View>
           </View>
-          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align }}>
+          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align, marginBottom: 14 }}>
+            {t.freeTrial}
+          </Text>
+
+          <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
+            <Text style={{ color: fg, fontSize: 17, fontWeight: '900', textAlign: align }}>{t.watchAdBtn}</Text>
+            <Text style={{ color: muted, fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 6 }}>{t.watchAdDesc}</Text>
+            <TouchableOpacity onPress={watchRewardedAd} disabled={adBusy}
+              style={[styles.goldBtn, { width: '100%', marginTop: 14, opacity: adBusy ? 0.6 : 1 }]}>
+              <Text style={styles.goldBtnText}>{adBusy ? t.adLoading : t.watchAdBtn}</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14, borderColor: GOLD, borderWidth: 1 }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{t.unlimitedPlan} ∞</Text>
+              <Text style={{ color: GOLD, fontSize: 16, fontWeight: '900' }}>{t.priceEgp}</Text>
+            </View>
+            <Text style={{ color: muted, fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 6 }}>{t.unlimitedDesc}</Text>
+            {isVip && vipUntil ? (
+              <Text style={{ color: GOLD, fontWeight: '800', textAlign: align, marginTop: 10 }}>
+                {t.subActive} • {t.subUntil(new Date(vipUntil).toLocaleDateString(isRTL ? 'ar-EG' : 'en-GB'))}
+              </Text>
+            ) : (
+              <>
+                {!isVip && (
+                  <Text style={{ color: muted, fontWeight: '700', textAlign: align, marginTop: 10 }}>{t.subNone}</Text>
+                )}
+                <TouchableOpacity onPress={handleSubscribe} style={[styles.goldBtn, { width: '100%', marginTop: 14 }]}>
+                  <Text style={styles.goldBtnText}>{t.subscribeBtn}</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+
+          {!!planNotice && (
+            <Text style={{ color: GOLD, fontSize: 13, fontWeight: '800', lineHeight: 21, textAlign: align }}>
+              {planNotice}
+            </Text>
+          )}
+          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align, marginTop: 8 }}>
             {t.plansSoon}
           </Text>
         </ScrollView>
@@ -1194,7 +1361,7 @@ function App() {
           <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.settings}</Text>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appLanguage}</Text>
-          <View style={styles.optionRow}>
+          <View style={[styles.optionRow, { flexDirection: rowDir }]}>
             {[{ id: 'ar', label: 'العربية' }, { id: 'en', label: 'English' }].map(o => (
               <TouchableOpacity key={o.id} onPress={() => changeLanguage(o.id)}
                 style={[styles.optionChip, { backgroundColor: card }, language === o.id && styles.optionChipActive]}>
@@ -1204,7 +1371,7 @@ function App() {
           </View>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appTheme}</Text>
-          <View style={styles.optionRow}>
+          <View style={[styles.optionRow, { flexDirection: rowDir }]}>
             <TouchableOpacity onPress={() => setIsDark(true)}
               style={[styles.optionChip, { backgroundColor: card }, isDark && styles.optionChipActive]}>
               <Text style={{ color: isDark ? '#000' : fg, fontWeight: '800' }}>{t.darkMode}</Text>
@@ -1286,7 +1453,7 @@ function App() {
             </View>
             <ScrollView>
               {allUsers.map(u => {
-                const c = Number(u.voiceCredits ?? 100);
+                const c = Number(u.voiceCredits ?? FREE_TRIAL_CREDITS);
                 const nOn = u.notificationsEnabled !== false;
                 return (
                   <View key={u.uid} style={[styles.card, { backgroundColor: bg, padding: 12, marginBottom: 10 }]}>
@@ -1344,7 +1511,7 @@ function App() {
       {alarmModal}
 
       {/* Bottom tab bar: 4 buttons */}
-      <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09' }]}>
+      <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09', flexDirection: rowDir }]}>
         {[
           { id: 'home', label: t.home, icon: 'home' },
           { id: 'tasks', label: t.tasks, icon: 'checkbox' },

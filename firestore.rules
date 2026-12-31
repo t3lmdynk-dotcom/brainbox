@@ -20,14 +20,15 @@ service cloud.firestore {
       return isSelf(uid)
         && d.keys().hasOnly([
           'email', 'displayName', 'role', 'isUnlimitedVip',
-          'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt'
+          'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt', 'vipUntil'
         ])
         && d.email == request.auth.token.email
         && d.displayName is string
         && d.displayName.size() <= 100
         && d.role == (isOwner() ? 'admin' : 'user')
         && d.isUnlimitedVip == isOwner()
-        && d.voiceCredits == 100
+        && d.voiceCredits == 50
+        && (!('vipUntil' in d) || d.vipUntil == null)
         && d.notificationsEnabled == true
         && d.pendingGift == 0
         && d.createdAt is timestamp;
@@ -42,8 +43,14 @@ service cloud.firestore {
         ])
         && (!changed.hasAny(['displayName'])
           || (after.displayName is string && after.displayName.size() <= 100))
+        // Self-service balance changes only: -1 per voice command, or
+        // +10 after a completed rewarded video. Never a subscription:
+        // vipUntil / isUnlimitedVip are not in the allowed changed keys.
         && (!changed.hasAny(['voiceCredits'])
-          || after.voiceCredits == before.get('voiceCredits', 100) - 1)
+          || (after.voiceCredits is int
+            && after.voiceCredits >= 0
+            && (after.voiceCredits == before.get('voiceCredits', 50) - 1
+              || after.voiceCredits == before.get('voiceCredits', 50) + 10)))
         && (!changed.hasAny(['notificationsEnabled'])
           || after.notificationsEnabled is bool)
         && (!changed.hasAny(['pendingGift'])
@@ -54,8 +61,11 @@ service cloud.firestore {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return changed.hasOnly([
           'role', 'isUnlimitedVip', 'voiceCredits',
-          'notificationsEnabled', 'pendingGift'
+          'notificationsEnabled', 'pendingGift', 'vipUntil'
         ])
+        && (!changed.hasAny(['vipUntil'])
+          || request.resource.data.vipUntil == null
+          || request.resource.data.vipUntil is timestamp)
         && (!changed.hasAny(['role'])
           || request.resource.data.role in ['user', 'admin'])
         && (!changed.hasAny(['isUnlimitedVip'])

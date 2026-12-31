@@ -3,7 +3,7 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.0.7",
+    "version": "2.0.8",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
@@ -11,7 +11,8 @@
         "projectId": "61b362c1-9642-405f-a899-0b0869eca6b4"
       },
       "googleAndroidClientId": "575899552046-2uhj4pvg2qfetbk9joi6869m88756mmk.apps.googleusercontent.com",
-      "googleWebClientId": "575899552046-8vpt4eb7u3cctfulbo81bn0gkd0i429k.apps.googleusercontent.com"
+      "googleWebClientId": "575899552046-8vpt4eb7u3cctfulbo81bn0gkd0i429k.apps.googleusercontent.com",
+      "admobRewardedUnitId": ""
     },
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -28,7 +29,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 8,
+      "versionCode": 9,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
@@ -63,5 +64,9 @@
     ],
     "icon": "./assets/icon.png",
     "scheme": "brainbox"
+  },
+  "react-native-google-mobile-ads": {
+    "android_app_id": "ca-app-pub-3940256099942544~3347511713",
+    "ios_app_id": "ca-app-pub-3940256099942544~1458002511"
   }
 }
