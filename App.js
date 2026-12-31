@@ -114,6 +114,7 @@ function App() {
   const [googleRequest, googleResponse, googlePrompt] = Google.useIdTokenAuthRequest({
     androidClientId: GOOGLE_ANDROID_CLIENT_ID || 'GOOGLE_CLIENT_ID_NOT_CONFIGURED',
     webClientId: GOOGLE_WEB_CLIENT_ID || 'GOOGLE_CLIENT_ID_NOT_CONFIGURED',
+    redirectUri: 'https://auth.expo.io/@capslock1110s-team/brainbox-cfjou13i1ccmqurszylv',
   });
 
   useEffect(() => {
