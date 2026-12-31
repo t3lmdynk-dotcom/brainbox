@@ -8,7 +8,8 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { analyzeCommand as parseEgyptianCommand, dateLabel } from './commandParser';
 import { getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, setDoc, query, where, onSnapshot, serverTimestamp } from 'firebase/firestore';
 
 I18nManager.allowRTL(true);
@@ -62,6 +63,7 @@ export default function App() {
   const [manualText, setManualText] = useState('');
   const [aiPreview, setAiPreview] = useState(null);
   const [activeAlarm, setActiveAlarm] = useState(null);
+  const [notice, setNotice] = useState('');
 
   useSpeechRecognitionEvent('result', (event) => {
     const text = event.results[0]?.transcript || '';
@@ -131,6 +133,17 @@ export default function App() {
     return () => { unsubUser(); unsubAll(); unsubT(); unsubA(); };
   }, [user]);
 
+  const arabicAuthError = (e) => {
+    const code = e && e.code ? e.code : '';
+    if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) return 'الإيميل أو كلمة المرور غلط، راجعهم وحاول تاني.';
+    if (code.includes('email-already-in-use')) return 'الإيميل ده مسجل قبل كده، سجل دخول بدل إنشاء حساب.';
+    if (code.includes('weak-password')) return 'كلمة المرور ضعيفة، خليها 6 حروف أو أكتر.';
+    if (code.includes('invalid-email')) return 'صيغة الإيميل مش صح.';
+    if (code.includes('network')) return 'مشكلة في الاتصال بالإنترنت، حاول تاني.';
+    if (code.includes('too-many-requests')) return 'محاولات كتير، استنى شوية وحاول تاني.';
+    return 'حصلت مشكلة، حاول تاني.';
+  };
+
   const handleAuth = async () => {
     setAuthError('');
     try {
@@ -140,7 +153,18 @@ export default function App() {
         await signInWithEmailAndPassword(auth, email.trim(), password);
       }
     } catch (e) {
-      setAuthError(e.message);
+      setAuthError(arabicAuthError(e));
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setAuthError('');
+    if (!email.trim()) { setAuthError('اكتب إيميلك الأول وبعدين اضغط نسيت كلمة المرور.'); return; }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      setAuthError('بعتنا لك رابط تغيير كلمة المرور على إيميلك.');
+    } catch (e) {
+      setAuthError(arabicAuthError(e));
     }
   };
 
@@ -159,56 +183,52 @@ export default function App() {
   };
 
   const analyzeCommand = (text) => {
-    const now = new Date();
-    const isRel = /(كمان|بعد|خلال)/i.test(text);
-    const isAppt = isRel || /(فكرني|ذكرني|اجتماع|موعد|معاد|ميعاد|زيارة|الساعة)/i.test(text);
-    let target = new Date(now.getTime() + 60 * 60 * 1000);
-
-    if (/(نص\s*ساعة)/i.test(text)) target = new Date(now.getTime() + 30 * 60 * 1000);
-    else if (/(ربع\s*ساعة)/i.test(text)) target = new Date(now.getTime() + 15 * 60 * 1000);
-    else if (/(ساعتين)/i.test(text)) target = new Date(now.getTime() + 2 * 60 * 60 * 1000);
-    else {
-      const m = text.match(/(\d{1,2})(?::(\d{2}))?/);
-      if (m && !isRel) {
-        let h = parseInt(m[1], 10);
-        const min = parseInt(m[2] || '0', 10);
-        if (/(مساء|عصر|ظهر)/i.test(text) && h < 12) h += 12;
-        target.setHours(h, min, 0, 0);
-      }
+    setNotice('');
+    if (!isVip && credits <= 0) {
+      setAiPreview(null);
+      setNotice('خلصت الفويس المتاح. اطلب هدية من الإدارة أو رقّي باقتك عشان تكمل.');
+      return;
     }
-
-    const time24 = `${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`;
-    setAiPreview({ kind: isAppt ? 'appointment' : 'task', title: text, time24, triggerDate: target });
+    setAiPreview(parseEgyptianCommand(text));
   };
 
   const savePreviewItem = async () => {
     if (!aiPreview || !user) return;
+    const title = (aiPreview.title || '').trim();
+    if (!title) { setNotice('اكتب عنوان الأول.'); return; }
+    if (!isVip && credits <= 0) { setNotice('خلصت الفويس المتاح.'); return; }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     if (!isVip) {
-      setDoc(doc(db, 'users', user.uid), { voiceCredits: Math.max(0, credits - 1) }, { merge: true });
+      setDoc(doc(db, 'users', user.uid), { voiceCredits: credits - 1 }, { merge: true });
     }
     if (aiPreview.kind === 'appointment') {
+      let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
+      const tm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((aiPreview.time24 || '').trim());
+      if (tm) trigger.setHours(parseInt(tm[1], 10), parseInt(tm[2], 10), 0, 0);
+      const time24 = `${String(trigger.getHours()).padStart(2, '0')}:${String(trigger.getMinutes()).padStart(2, '0')}`;
+      const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const dayOffset = Math.max(0, Math.round((startOf(trigger) - startOf(new Date())) / 86400000));
       await addDoc(collection(db, 'appointments'), {
         uid: user.uid,
-        title: aiPreview.title,
-        time24: aiPreview.time24,
-        time: aiPreview.time24,
-        period: '',
-        location: 'مقر العمل',
-        dayOffset: 0,
+        title,
+        time24,
+        time: time24,
+        period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
+        location: '',
+        dayOffset,
         createdAt: serverTimestamp()
       });
-      if (notifsEnabled && aiPreview.triggerDate.getTime() > Date.now()) {
+      if (notifsEnabled && trigger.getTime() > Date.now()) {
         await Notifications.scheduleNotificationAsync({
-          content: { title: `⏰ ${aiPreview.title}`, body: `موعدك الآن (${aiPreview.time24})`, sound: true },
-          trigger: aiPreview.triggerDate,
+          content: { title: `⏰ ${title}`, body: `موعدك الآن (${time24})`, sound: true },
+          trigger,
         });
       }
       setActiveTab('appointments');
     } else {
       await addDoc(collection(db, 'tasks'), {
         uid: user.uid,
-        title: aiPreview.title,
+        title,
         completed: false,
         createdAt: serverTimestamp()
       });
@@ -237,6 +257,11 @@ export default function App() {
           <TouchableOpacity onPress={handleAuth} style={styles.goldBtn}>
             <Text style={styles.goldBtnText}>{isSignUp ? 'إنشاء حساب جديد' : 'تسجيل الدخول'}</Text>
           </TouchableOpacity>
+          {!isSignUp && (
+            <TouchableOpacity onPress={handleForgotPassword} style={{ marginTop: 12, alignItems: 'center' }}>
+              <Text style={{ color: '#888', fontWeight: '700' }}>نسيت كلمة المرور؟</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={{ marginTop: 14, alignItems: 'center' }}>
             <Text style={{ color: '#D99B1E', fontWeight: '700' }}>{isSignUp ? 'لديك حساب؟ سجل دخول' : 'مستخدم جديد؟ أنشئ حساب'}</Text>
           </TouchableOpacity>
@@ -255,15 +280,16 @@ export default function App() {
           <Ionicons name={isDark ? 'sunny' : 'moon'} size={22} color="#D99B1E" />
         </TouchableOpacity>
         <Text style={styles.logoHeader}>BrainBox</Text>
-        {isAdmin ? (
-          <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
-            <Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>👑 Admin ({allUsers.length})</Text>
-          </TouchableOpacity>
-        ) : (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {isAdmin && (
+            <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
+              <Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>👑 Admin ({allUsers.length})</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity onPress={() => signOut(auth)} style={styles.iconBtn}>
             <Ionicons name="log-out-outline" size={22} color="#EF4444" />
           </TouchableOpacity>
-        )}
+        </View>
       </View>
 
       {/* Gift Modal */}
@@ -296,6 +322,7 @@ export default function App() {
           </Text>
 
           {transcript ? <Text style={{ color: '#D99B1E', marginTop: 10, fontWeight: '700' }}>"{transcript}"</Text> : null}
+          {notice ? <Text style={{ color: '#EF4444', marginTop: 10, fontWeight: '800', textAlign: 'center' }}>{notice}</Text> : null}
 
           <View style={[styles.quickRow, { backgroundColor: card }]}>
             <TextInput value={manualText} onChangeText={setManualText} placeholder="اكتب فكرتك هنا..." placeholderTextColor="#888" style={{ flex: 1, color: fg, textAlign: 'right' }} />
@@ -307,12 +334,20 @@ export default function App() {
           {aiPreview && (
             <View style={[styles.card, { backgroundColor: card, width: '100%', marginTop: 14, padding: 14 }]}>
               <Text style={{ color: '#D99B1E', fontWeight: '900', marginBottom: 6 }}>
-                {aiPreview.kind === 'appointment' ? `📅 موعد (${aiPreview.time24})` : '✅ مهمة'}
+                {aiPreview.kind === 'appointment' ? `📅 موعد ${aiPreview.dateLabel || ''}` : '✅ مهمة'}
               </Text>
-              <Text style={{ color: fg, fontWeight: '700', marginBottom: 10 }}>{aiPreview.title}</Text>
-              <TouchableOpacity onPress={savePreviewItem} style={styles.goldBtn}>
-                <Text style={styles.goldBtnText}>تأكيد وحفظ</Text>
-              </TouchableOpacity>
+              <TextInput value={aiPreview.title} onChangeText={(v) => setAiPreview({ ...aiPreview, title: v })} placeholder="العنوان" placeholderTextColor="#888" style={[styles.input, { color: fg, textAlign: 'right' }]} />
+              {aiPreview.kind === 'appointment' && (
+                <TextInput value={aiPreview.time24} onChangeText={(v) => setAiPreview({ ...aiPreview, time24: v })} placeholder="الوقت 17:30" placeholderTextColor="#888" keyboardType="numbers-and-punctuation" style={[styles.input, { color: fg, textAlign: 'center' }]} />
+              )}
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity onPress={() => { setAiPreview(null); setTranscript(''); }} style={[styles.goldBtn, { flex: 1, backgroundColor: '#EF444422' }]}>
+                  <Text style={[styles.goldBtnText, { color: '#EF4444' }]}>إلغاء</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={savePreviewItem} style={[styles.goldBtn, { flex: 2 }]}>
+                  <Text style={styles.goldBtnText}>تأكيد وحفظ</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
         </View>
@@ -321,7 +356,7 @@ export default function App() {
       {activeTab === 'tasks' && (
         <ScrollView style={{ flex: 1, padding: 16 }}>
           <Text style={[styles.mainTitle, { color: fg, fontSize: 24, marginBottom: 12 }]}>مهامي ({tasks.length})</Text>
-          {tasks.map(tk => (
+          {[...tasks].sort((a, b) => ((b.createdAt && b.createdAt.seconds) || 0) - ((a.createdAt && a.createdAt.seconds) || 0)).map(tk => (
             <View key={tk.id} style={[styles.card, { backgroundColor: card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, padding: 14 }]}>
               <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id))}>
                 <Ionicons name="trash-outline" size={20} color="#EF4444" />
@@ -338,14 +373,14 @@ export default function App() {
       {activeTab === 'appointments' && (
         <ScrollView style={{ flex: 1, padding: 16 }}>
           <Text style={[styles.mainTitle, { color: fg, fontSize: 24, marginBottom: 12 }]}>مواعيدي ({appointments.length})</Text>
-          {appointments.map(ap => (
+          {[...appointments].sort((a, b) => ((a.dayOffset || 0) - (b.dayOffset || 0)) || String(a.time24).localeCompare(String(b.time24))).map(ap => (
             <View key={ap.id} style={[styles.card, { backgroundColor: card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, padding: 14 }]}>
               <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id))}>
                 <Ionicons name="trash-outline" size={20} color="#EF4444" />
               </TouchableOpacity>
               <View style={{ flex: 1, alignItems: 'flex-end', marginHorizontal: 10 }}>
                 <Text style={{ color: fg, fontWeight: '800' }}>{ap.title}</Text>
-                <Text style={{ color: '#D99B1E', fontWeight: '900', marginTop: 4 }}>⏰ {ap.time24}</Text>
+                <Text style={{ color: '#D99B1E', fontWeight: '900', marginTop: 4 }}>⏰ {ap.dayOffset === 1 ? 'بكرة' : ap.dayOffset === 2 ? 'بعد بكرة' : ap.dayOffset > 2 ? `بعد ${ap.dayOffset} أيام` : 'النهاردة'} {ap.time24} {ap.period || ''}</Text>
               </View>
             </View>
           ))}
