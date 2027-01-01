@@ -1,6 +1,7 @@
 // Egyptian Arabic command parser for BrainBox.
-// Turns a spoken/typed sentence into a task or an appointment with a clean
-// title and a concrete trigger date. Pure functions, no dependencies.
+// Turns a spoken/typed sentence into an appointment (BrainBox is
+// appointments only) with a clean title and a concrete trigger date.
+// Pure functions, no dependencies.
 
 const NUMBER_WORDS = {
   'واحد': 1, 'واحدة': 1, 'واحده': 1,
@@ -105,7 +106,6 @@ export function analyzeCommand(text, now = new Date()) {
   const t = normalizeForMatch(original);
 
   const isFollowUp = /(متابعة|متابعه)/.test(t);
-  const hasReminderWord = isFollowUp || /(فكرني|ذكرني|نبهني|اجتماع|موعد|معاد|ميعاد|زيارة|زياره)/.test(t);
 
   // ---- Relative time: كمان/بعد X دقيقة/ساعة، نص ساعة، ربع ساعة، ساعتين
   let relativeMinutes = null;
@@ -153,7 +153,9 @@ export function analyzeCommand(text, now = new Date()) {
   const isEvening = /(مساء|بالليل|العصر|عصرا|المغرب)/.test(t);
   const isNoon = /(الضهر|ظهرا)/.test(t);
 
-  const isAppointment = hasReminderWord || relativeMinutes != null || clock != null || hasDay;
+  // Appointments only: every command becomes an appointment. Without a
+  // spoken time it defaults below (one hour from now, or 9am that day).
+  const isAppointment = true;
 
   let target = null;
   if (relativeMinutes != null) {
@@ -216,7 +218,7 @@ export function analyzeCommand(text, now = new Date()) {
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
   return {
-    kind: isAppointment ? 'appointment' : 'task',
+    kind: 'appointment',
     isFollowUp,
     title,
     time24: target ? formatTime24(target) : '',

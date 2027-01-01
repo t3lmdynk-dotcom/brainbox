@@ -22,9 +22,9 @@ service cloud.firestore {
           'email', 'displayName', 'role', 'isUnlimitedVip',
           'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt', 'vipUntil', 'phone'
         ])
-        // Name + phone are mandatory at sign-up (enforced in the app);
-        // phone is empty only for accounts created before that rule, or
-        // 7-15 digits with an optional leading +.
+        // Sign-up is email/password or Google only. Phone starts empty
+        // and is saved later only when the user enables contacts sync
+        // (mandatory there): 7-15 digits with an optional leading +.
         && (!('phone' in d)
           || (d.phone is string && d.phone.matches('^\\+?[0-9]{7,15}$|^$')))
         && d.email == request.auth.token.email
@@ -99,6 +99,8 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Legacy tasks (pre-2.3.0): the app no longer shows or creates them,
+    // but existing documents are kept and owners can still read/delete.
     match /tasks/{taskId} {
       allow read, delete: if signedIn() && resource.data.uid == request.auth.uid;
       allow create: if signedIn()
