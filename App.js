@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
-  ScrollView, Modal, SafeAreaView, StatusBar, I18nManager, Animated, Dimensions,
+  ScrollView, Modal, SafeAreaView, StatusBar, ImageBackground, I18nManager, Animated, Dimensions,
   Platform, Vibration, Linking, AppState, PermissionsAndroid
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -116,6 +116,9 @@ async function scheduleAlarmNotification({ title, body, timestamp, data }) {
       vibrationPattern: [300, 600, 300, 600, 300, 600],
       ongoing: true,
       autoCancel: false,
+      loopSound: true,
+      showTimestamp: true,
+      timestamp,
       pressAction: { id: 'default', launchActivity: 'default' },
       fullScreenAction: { id: 'default', launchActivity: 'default' },
     },
@@ -202,6 +205,21 @@ function plainDoc(d) {
 const ADMIN_EMAIL = 't3lmdynk@gmail.com';
 const GOLD = '#F5B82E';
 const GOLD_DARK = '#D99B1E';
+
+// Approved app background: dark charcoal with subtle golden circuit traces
+// at the edges and a soft golden glow (light ivory twin for day mode).
+// One shared lightweight image behind every screen.
+function AppBackground({ dark = true, style, children }) {
+  return (
+    <ImageBackground
+      source={dark ? require('./assets/bg-dark.png') : require('./assets/bg-light.png')}
+      style={[{ flex: 1, backgroundColor: dark ? '#0A0906' : '#FAF7F0' }, style]}
+      resizeMode="cover"
+    >
+      {children}
+    </ImageBackground>
+  );
+}
 const extra = (Constants.expoConfig && Constants.expoConfig.extra) || {};
 const GOOGLE_WEB_CLIENT_ID = extra.googleWebClientId || '';
 const GOOGLE_CONFIGURED = Boolean(GOOGLE_WEB_CLIENT_ID);
@@ -1049,37 +1067,53 @@ function App() {
     : '';
 
   // Full-screen alarm UI shown when a reminder fires.
+  // Approved alarm design: logo free above a compact card sized to the
+  // appointment only, three round buttons (confirm gold large, snooze,
+  // cancel), on the shared app background. Fires full-screen over the
+  // lock screen (fullScreenAction + showWhenLocked/turnScreenOn).
   const alarmModal = (
     <Modal visible={!!activeAlarm} animationType="fade" onRequestClose={cancelAlarm}>
-      <View style={[styles.alarmWrap, { direction: dir }]}>
-        <StatusBar barStyle="light-content" />
-        <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
-        <Text style={styles.alarmNow}>{t.alarmNow}</Text>
-        <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
-        <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
-        <TouchableOpacity onPress={confirmAlarm} style={styles.alarmDismissBtn}>
-          <Ionicons name="checkmark-circle" size={24} color="#000" />
-          <Text style={styles.alarmDismissText}>{t.confirmAlarm}</Text>
-        </TouchableOpacity>
-        {showSnoozeOptions ? (
-          <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
-            {[5, 10, 15, 30].map((n) => (
-              <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
-                <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
-              </TouchableOpacity>
-            ))}
+      <AppBackground dark style={{ direction: dir }}>
+        <View style={styles.alarmWrap}>
+          <StatusBar barStyle="light-content" />
+          <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
+          <View style={styles.alarmCard}>
+            <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
+            <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
+            <Text style={styles.alarmNow}>{t.alarmNow}</Text>
           </View>
-        ) : (
-          <View style={[styles.alarmBtnRow, { flexDirection: rowDir }]}>
-            <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmSnoozeBtn}>
-              <Text style={styles.alarmSnoozeText}>{t.postponeAlarm}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={cancelAlarm} style={styles.alarmCancelBtn}>
-              <Text style={styles.alarmCancelText}>{t.cancelAlarm}</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-      </View>
+          {showSnoozeOptions ? (
+            <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
+              {[5, 10, 15, 30].map((n) => (
+                <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
+                  <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : (
+            <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmRoundBtn}>
+                  <Ionicons name="time-outline" size={30} color={GOLD} />
+                </TouchableOpacity>
+                <Text style={styles.alarmRoundLabel}>{t.postponeAlarm}</Text>
+              </View>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn}>
+                  <Ionicons name="checkmark" size={42} color="#000" />
+                </TouchableOpacity>
+                <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
+              </View>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
+                  <Ionicons name="close" size={30} color="#EF4444" />
+                </TouchableOpacity>
+                <Text style={[styles.alarmRoundLabel, { color: '#EF4444' }]}>{t.cancelAlarm}</Text>
+              </View>
+            </View>
+          )}
+        </View>
+      </AppBackground>
     </Modal>
   );
 
@@ -1097,7 +1131,7 @@ function App() {
   // Welcome splash on every launch (approved design): simplified symmetric
   // golden brain, BrainBox, «يومك.. تحت السيطرة», gold loading bar.
   const welcomeScreen = (
-    <View style={styles.welcomeWrap}>
+    <AppBackground dark style={styles.welcomeWrap}>
       <StatusBar barStyle="light-content" />
       <Image source={require('./assets/logo.png')} style={styles.welcomeLogo} resizeMode="contain" />
       <Text style={styles.welcomeName}>
@@ -1112,7 +1146,7 @@ function App() {
         }]} />
       </View>
       {alarmModal}
-    </View>
+    </AppBackground>
   );
 
   if (showWelcome || !authReady || setupDone === null) {
@@ -1138,7 +1172,8 @@ function App() {
       </TouchableOpacity>
     );
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
+      <AppBackground dark>
+      <SafeAreaView style={[styles.container, { direction: dir }]}>
         <StatusBar barStyle="light-content" />
         <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingVertical: 24 }}>
           <View style={{ alignItems: 'center', marginBottom: 8 }}>
@@ -1196,12 +1231,14 @@ function App() {
         </ScrollView>
         {alarmModal}
       </SafeAreaView>
+      </AppBackground>
     );
   }
 
   if (!user) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
+      <AppBackground dark>
+      <SafeAreaView style={[styles.container, { direction: dir }]}>
         <StatusBar barStyle="light-content" />
         <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
           <Image source={require('./assets/logo.png')} style={styles.loginLogo} resizeMode="contain" />
@@ -1255,6 +1292,7 @@ function App() {
         </ScrollView>
         {alarmModal}
       </SafeAreaView>
+      </AppBackground>
     );
   }
 
@@ -1289,7 +1327,8 @@ function App() {
   const screenTitle = { home: t.speakNow, tasks: t.tasks, appointments: t.appointments, analysis: t.analysis, account: t.account, settings: t.settings }[activeTab];
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: bg, direction: dir }]}>
+    <AppBackground dark={isDark}>
+    <SafeAreaView style={[styles.container, { direction: dir }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       <View style={[styles.header, { direction: 'ltr' }]}>
@@ -1336,6 +1375,8 @@ function App() {
               }),
             }],
           }]}>
+            <Image source={isDark ? require('./assets/bg-dark.png') : require('./assets/bg-light.png')}
+              style={StyleSheet.absoluteFill} resizeMode="cover" />
             <View style={[styles.drawerHead, { flexDirection: rowDir }]}>
               <Image source={require('./assets/logo.png')} style={{ width: 52, height: 52 }} resizeMode="contain" />
               <View style={{ flex: 1 }}>
@@ -1785,7 +1826,8 @@ function App() {
 
       {/* Terms modal (from Settings) */}
       <Modal visible={showTerms} animationType="slide" onRequestClose={() => setShowTerms(false)}>
-        <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
+        <AppBackground dark>
+        <SafeAreaView style={[styles.container, { direction: dir }]}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18 }}>
             <TouchableOpacity onPress={() => setShowTerms(false)} style={styles.drawerClose}>
               <Ionicons name="close" size={24} color={GOLD} />
@@ -1797,6 +1839,7 @@ function App() {
             {termsBody}
           </ScrollView>
         </SafeAreaView>
+        </AppBackground>
       </Modal>
 
       {alarmModal}
@@ -1816,6 +1859,7 @@ function App() {
         ))}
       </View></View>
     </SafeAreaView>
+    </AppBackground>
   );
 }
 
@@ -1827,7 +1871,7 @@ const styles = StyleSheet.create({
   adminBadge: { backgroundColor: GOLD, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 4 },
 
   welcomeWrap: {
-    flex: 1, backgroundColor: '#070707', alignItems: 'center', justifyContent: 'center',
+    alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: 28,
   },
   welcomeLogo: { width: 210, height: 210 },
@@ -2002,33 +2046,41 @@ const styles = StyleSheet.create({
   recordText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   vipLine: { color: GOLD, fontSize: 13, fontWeight: '800' },
   alarmWrap: {
-    flex: 1, backgroundColor: '#070707', alignItems: 'center', justifyContent: 'center',
+    flex: 1, alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: 28,
   },
-  alarmLogo: { width: 120, height: 120, marginBottom: 18 },
-  alarmNow: { color: GOLD, fontSize: 21, fontWeight: '900', textAlign: 'center' },
-  alarmTime: { color: '#FFFFFF', fontSize: 65, fontWeight: '900', textAlign: 'center', marginVertical: 8 },
-  alarmTitle: { color: '#FFFFFF', fontSize: 27, fontWeight: '900', textAlign: 'center', lineHeight: 40, marginBottom: 36 },
-  alarmDismissBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
-    backgroundColor: GOLD, borderRadius: 30, paddingVertical: 18, paddingHorizontal: 44,
-    width: '100%', elevation: 10,
+  alarmLogo: { width: 150, height: 150, marginBottom: 26 },
+  alarmCard: {
+    alignSelf: 'stretch', alignItems: 'center',
+    backgroundColor: 'rgba(16,14,9,0.88)', borderWidth: 1,
+    borderColor: 'rgba(245,184,46,0.55)', borderRadius: 26,
+    paddingVertical: 22, paddingHorizontal: 20,
   },
-  alarmDismissText: { color: '#000', fontWeight: '900', fontSize: 20 },
-  alarmBtnRow: { flexDirection: 'row', gap: 12, width: '100%', marginTop: 16 },
-  alarmSnoozeBtn: {
-    flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 30,
-    paddingVertical: 15, alignItems: 'center',
+  alarmTime: { color: GOLD, fontSize: 58, fontWeight: '900', textAlign: 'center' },
+  alarmTitle: { color: '#FFFFFF', fontSize: 26, fontWeight: '900', textAlign: 'center', lineHeight: 38, marginTop: 6 },
+  alarmNow: { color: '#B8AE9C', fontSize: 17, fontWeight: '800', textAlign: 'center', marginTop: 8 },
+  alarmRoundRow: {
+    flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center',
+    gap: 34, marginTop: 44,
   },
-  alarmCancelBtn: {
-    flex: 1, borderWidth: 1.5, borderColor: 'rgba(239,68,68,0.7)', borderRadius: 30,
-    paddingVertical: 15, alignItems: 'center',
+  alarmRoundItem: { alignItems: 'center', gap: 10 },
+  alarmConfirmBtn: {
+    width: 96, height: 96, borderRadius: 48, backgroundColor: GOLD,
+    alignItems: 'center', justifyContent: 'center', elevation: 12,
+    shadowColor: GOLD, shadowOpacity: 0.65, shadowRadius: 24, shadowOffset: { width: 0, height: 0 },
   },
-  alarmCancelText: { color: '#EF4444', fontWeight: '900', fontSize: 17 },
-  alarmSnoozeRow: { flexDirection: 'row', gap: 10, width: '100%', marginTop: 16 },
+  alarmRoundBtn: {
+    width: 72, height: 72, borderRadius: 36, marginTop: 12,
+    backgroundColor: 'rgba(16,14,9,0.9)', borderWidth: 1.5,
+    borderColor: 'rgba(245,184,46,0.6)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  alarmRoundCancel: { borderColor: 'rgba(239,68,68,0.7)' },
+  alarmRoundLabel: { color: '#FFFFFF', fontWeight: '900', fontSize: 17 },
+  alarmSnoozeRow: { flexDirection: 'row', gap: 10, width: '100%', marginTop: 40 },
   alarmSnoozeChip: {
     flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 24,
-    paddingVertical: 14, alignItems: 'center',
+    paddingVertical: 14, alignItems: 'center', backgroundColor: 'rgba(16,14,9,0.9)',
   },
   alarmSnoozeText: { color: GOLD, fontWeight: '900', fontSize: 17 },
 });
@@ -2039,7 +2091,8 @@ class ErrorBoundary extends React.Component {
   render() {
     if (this.state.error) {
       return (
-        <SafeAreaView style={[styles.container, styles.center, { backgroundColor: '#070707', padding: 24 }]}>
+        <AppBackground dark>
+        <SafeAreaView style={[styles.container, styles.center, { padding: 24 }]}>
           <LogoName size={64} fontSize={27} />
           <Text style={{ color: '#FFFFFF', fontSize: 16, textAlign: 'center', lineHeight: 26, marginTop: 18 }}>
             {'حصلت مشكلة أثناء فتح التطبيق. اقفله وافتحه تاني، ولو استمرت ابعت صورة الشاشة دي للدعم.\nSomething went wrong opening the app. Close and reopen it; if it persists, send this screenshot to support.'}
@@ -2048,6 +2101,7 @@ class ErrorBoundary extends React.Component {
             {String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)}
           </Text>
         </SafeAreaView>
+        </AppBackground>
       );
     }
     return this.props.children;
