@@ -3,7 +3,7 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.1.6",
+    "version": "2.1.7",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
@@ -30,7 +30,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 17,
+      "versionCode": 18,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"

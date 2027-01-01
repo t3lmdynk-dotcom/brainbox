@@ -1406,23 +1406,41 @@ function App() {
     if (matches.length === 1) openContactAction(matches[0], action);
     else setContactPicker({ matches, action });
   };
-  // Call / WhatsApp chips shown on a task/appointment whose title names a
-  // contact. Nothing renders when contacts are off or no name matches.
-  const contactButtons = (title) => {
-    if ((!contactsGranted && !googleContactsOn) || !allContacts.length) return null;
-    const matches = matchContacts(title, allContacts);
-    if (!matches.length) return null;
+  // Card action buttons on ONE row, all exactly the same size (flex: 1,
+  // same height): follow-up (appointments) + call + WhatsApp when the
+  // title names a contact. Tasks get call + WhatsApp only.
+  const contactButtons = (title, includeFollowUp = false) => {
+    const hasContact = (contactsGranted || googleContactsOn) && allContacts.length
+      && matchContacts(title, allContacts).length > 0;
+    if (!includeFollowUp && !hasContact) return null;
+    const chipStyle = (color) => ({
+      flex: 1, height: 36, flexDirection: rowDir, alignItems: 'center',
+      justifyContent: 'center', gap: 5, borderWidth: 1, borderColor: color,
+      borderRadius: 14, paddingHorizontal: 6,
+    });
     const chip = (action, icon, label, color) => (
       <TouchableOpacity key={action} onPress={() => contactAction(title, action)}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: color, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 }}>
+        style={chipStyle(color)}>
         <Ionicons name={icon} size={15} color={color} />
-        <Text style={{ color, fontWeight: '800', fontSize: 12.5 }}>{label}</Text>
+        <Text numberOfLines={1} style={{ color, fontWeight: '800', fontSize: 12.5 }}>{label}</Text>
       </TouchableOpacity>
     );
     return (
       <View style={{ flexDirection: rowDir, gap: 8, marginTop: 8 }}>
-        {chip('call', 'call-outline', t.callBtn, GOLD)}
-        {chip('whatsapp', 'logo-whatsapp', t.whatsappBtn, '#25D366')}
+        {includeFollowUp && (
+          <TouchableOpacity onPress={() => openFollowUp(title)} style={chipStyle(GOLD)}>
+            <Ionicons name="repeat-outline" size={15} color={GOLD} />
+            <Text numberOfLines={1} style={{ color: GOLD, fontWeight: '800', fontSize: 12.5 }}>{t.followUp}</Text>
+          </TouchableOpacity>
+        )}
+        {hasContact && chip('call', 'call-outline', t.callBtn, GOLD)}
+        {hasContact && chip('whatsapp', 'logo-whatsapp', t.whatsappBtn, '#25D366')}
+        {includeFollowUp && !hasContact && (
+          <>
+            <View style={{ flex: 1 }} />
+            <View style={{ flex: 1 }} />
+          </>
+        )}
       </View>
     );
   };
@@ -2763,14 +2781,7 @@ function App() {
                     </View>
                     <Ionicons name="notifications-outline" size={22} color={GOLD} />
                   </View>
-                  <View style={{ flexDirection: rowDir, gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-                    <TouchableOpacity onPress={() => openFollowUp(ap.title)}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: GOLD, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 }}>
-                      <Ionicons name="repeat-outline" size={15} color={GOLD} />
-                      <Text style={{ color: GOLD, fontWeight: '800', fontSize: 12.5 }}>{t.followUp}</Text>
-                    </TouchableOpacity>
-                  </View>
-                  {contactButtons(ap.title)}
+                  {contactButtons(ap.title, true)}
                 </View>
               ))}
           </ScrollView>
