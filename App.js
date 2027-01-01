@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
   ScrollView, Modal, SafeAreaView, StatusBar, I18nManager, Animated, Dimensions,
-  Platform, Vibration, Linking
+  Platform, Vibration, Linking, AppState, PermissionsAndroid
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -221,10 +221,10 @@ const UNLIMITED_MONTHS = 6;
 // Google test ad unit is used, so ads show but earn nothing.
 const REWARDED_AD_UNIT_ID = extra.admobRewardedUnitId || TestIds.REWARDED;
 
-function LogoName({ size = 34, fontSize = 20 }) {
+function LogoName({ size = 34, fontSize = 21 }) {
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <Image source={require('./assets/icon.png')} style={{ width: size, height: size, borderRadius: size / 2 }} />
+      <Image source={require('./assets/logo.png')} style={{ width: size, height: size }} resizeMode="contain" />
       <Text style={{ fontSize, fontWeight: '900' }}>
         <Text style={{ color: '#FFFFFF' }}>Brain</Text>
         <Text style={{ color: GOLD }}>Box</Text>
@@ -236,7 +236,23 @@ function LogoName({ size = 34, fontSize = 20 }) {
 
 const STRINGS = {
   ar: {
-    slogan: 'اتكلم وإحنا نفكّرك', loginSub: 'مساعدك الصوتي لتنظيم مهامك ومواعيدك',
+    slogan: 'اتكلم وإحنا نفكّرك',
+    daySlogan: 'يومك.. تحت السيطرة',
+    setupTitle: 'إعداد التطبيق',
+    setupSub: 'اختار الإعدادات وفعّل الأذونات الأساسية عشان التذكير يوصلك في معاده وبشاشة كاملة.',
+    micPerm: 'الميكروفون', micPermDesc: 'لازم عشان تسجل مهامك ومواعيدك بصوتك.',
+    prayerAlertsLabel: 'تنبيه أوقات الصلاة',
+    requiredPerms: 'أذونات أساسية للتشغيل',
+    notifPerm: 'الإشعارات', notifPermDesc: 'عشان توصلك تنبيهات المواعيد.',
+    exactPermDesc: 'عشان التذكير يطلع في معاده بالظبط.',
+    fullScreenPermDesc: 'عشان التنبيه يظهر بملء الشاشة وبصوت في المعاد.',
+    backgroundPerm: 'التشغيل في الخلفية', backgroundPermDesc: 'استثناء التطبيق من توفير البطارية عشان التذكير ما يتأخرش.',
+    permGranted: 'مفعّل ✓', permTapEnable: 'اضغط للتفعيل',
+    setupStart: 'ابدأ استخدام BrainBox',
+    setupHint: 'فعّل كل الأذونات الأساسية الأول عشان تكمل.',
+    bgStatus: 'التشغيل في الخلفية والشاشة الكاملة',
+    bgStatusNote: 'دي إعدادات أساسية لتشغيل التذكير، وحالتها بتتظبط من أول إعداد للتطبيق.',
+    loginSub: 'مساعدك الصوتي لتنظيم مهامك ومواعيدك',
     email: 'البريد الإلكتروني', password: 'كلمة المرور',
     signIn: 'تسجيل الدخول', signUp: 'إنشاء حساب جديد', or: 'أو',
     google: 'المتابعة باستخدام Google', forgot: 'نسيت كلمة المرور؟',
@@ -321,12 +337,27 @@ const STRINGS = {
     fullScreenAlarm: 'تنبيه بملء الشاشة وبصوت',
     fullScreenNote: 'لو التنبيه ما ظهرش بملء الشاشة، فعّل إذن التنبيهات بملء الشاشة من إعدادات التطبيق في جهازك.',
     openAppSettings: 'فتح إعدادات التطبيق',
-    offlineBanner: 'مفيش إنترنت، شغال أوفلاين — بياناتك محفوظة وهتتزامن لما النت يرجع',
     offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
     offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
   },
   en: {
-    slogan: 'Speak, and we will remind you', loginSub: 'Your voice assistant for tasks and appointments',
+    slogan: 'Speak, and we will remind you',
+    daySlogan: 'Your day.. under control',
+    setupTitle: 'App Setup',
+    setupSub: 'Choose your options and enable the essential permissions so reminders arrive on time, full-screen.',
+    micPerm: 'Microphone', micPermDesc: 'Required to record your tasks and appointments by voice.',
+    prayerAlertsLabel: 'Prayer time alerts',
+    requiredPerms: 'Essential permissions',
+    notifPerm: 'Notifications', notifPermDesc: 'So appointment reminders can reach you.',
+    exactPermDesc: 'So reminders fire exactly on time.',
+    fullScreenPermDesc: 'So the alarm appears full-screen with sound at the appointment time.',
+    backgroundPerm: 'Run in background', backgroundPermDesc: 'Exempt the app from battery optimization so reminders are not delayed.',
+    permGranted: 'Enabled ✓', permTapEnable: 'Tap to enable',
+    setupStart: 'Start using BrainBox',
+    setupHint: 'Enable all essential permissions first to continue.',
+    bgStatus: 'Background & full-screen reminders',
+    bgStatusNote: 'These are essential reminder settings, configured during first setup.',
+    loginSub: 'Your voice assistant for tasks and appointments',
     email: 'Email', password: 'Password',
     signIn: 'Sign In', signUp: 'Create New Account', or: 'or',
     google: 'Continue with Google', forgot: 'Forgot password?',
@@ -411,7 +442,6 @@ const STRINGS = {
     fullScreenAlarm: 'Full-screen reminder with sound',
     fullScreenNote: 'If a reminder does not appear full-screen, enable the full-screen notifications permission in your device app settings.',
     openAppSettings: 'Open app settings',
-    offlineBanner: 'No internet — working offline. Your data is saved and will sync when you reconnect.',
     offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
     offlineSaved: 'Saved on your device; it will sync when you reconnect.',
   },
@@ -450,9 +480,11 @@ function App() {
       if (v === 'en' || v === 'ar') setLanguage(v);
     }).catch(() => {});
     NetInfo.fetch().then((st) => { if (st && st.isConnected) mobileAds().initialize().catch(() => {}); }).catch(() => {});
-    AsyncStorage.getItem('brainbox-terms-v1')
-      .then((v) => setTermsAccepted(Boolean(v)))
-      .catch(() => setTermsAccepted(false));
+    AsyncStorage.getItem('brainbox-setup-v1')
+      .then((v) => setSetupDone(Boolean(v)))
+      .catch(() => setSetupDone(false));
+    AsyncStorage.getItem('brainbox-theme').then((v) => { if (v) setIsDark(v === 'dark'); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-prayer-alerts').then((v) => { if (v) setPrayerAlerts(v === '1'); }).catch(() => {});
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
@@ -498,9 +530,11 @@ function App() {
   const [manualText, setManualText] = useState('');
   const [aiPreview, setAiPreview] = useState(null);
   const [notice, setNotice] = useState('');
-  const [termsAccepted, setTermsAccepted] = useState(null); // null = loading
-  const [termsChecked, setTermsChecked] = useState(false);
-  const [showTerms, setShowTerms] = useState(false);
+  const [showTerms, setShowTerms] = useState(false); // terms live in Settings only
+  const [showWelcome, setShowWelcome] = useState(true); // welcome splash on every launch
+  const [setupDone, setSetupDone] = useState(null); // null = loading
+  const [permStatus, setPermStatus] = useState({ mic: false, notif: false, exact: true, battery: true, fullScreen: false });
+  const welcomeBar = useRef(new Animated.Value(0)).current;
   const [activeAlarm, setActiveAlarm] = useState(null);
   const [showSnoozeOptions, setShowSnoozeOptions] = useState(false);
   const [exactAlarmEnabled, setExactAlarmEnabled] = useState(true);
@@ -638,10 +672,92 @@ function App() {
   // إلغاء: close without confirming.
   const cancelAlarm = async () => { await closeAlarm(); };
 
-  const acceptTerms = async () => {
-    await AsyncStorage.setItem('brainbox-terms-v1', new Date().toISOString()).catch(() => {});
-    setTermsAccepted(true);
+  const changeTheme = (dark) => {
+    setIsDark(dark);
+    AsyncStorage.setItem('brainbox-theme', dark ? 'dark' : 'light').catch(() => {});
   };
+  const changePrayerAlerts = (on) => {
+    setPrayerAlerts(on);
+    AsyncStorage.setItem('brainbox-prayer-alerts', on ? '1' : '0').catch(() => {});
+  };
+
+  // Essential-permission status for the first-run setup (background +
+  // full-screen reminders are a basic requirement, not an option).
+  const refreshPermStatus = async () => {
+    const next = { mic: false, notif: false, exact: true, battery: true, fullScreen: false };
+    try {
+      const mic = await ExpoSpeechRecognitionModule.getPermissionsAsync();
+      next.mic = Boolean(mic && mic.granted);
+    } catch (e) {}
+    try {
+      const settings = await notifee.getNotificationSettings();
+      next.notif = Boolean(settings && settings.authorizationStatus >= 1);
+      if (settings && settings.android) {
+        next.exact = settings.android.alarm === AndroidNotificationSetting.ENABLED;
+        setExactAlarmEnabled(next.exact);
+      }
+    } catch (e) {}
+    try {
+      // battery === true means "exempt / not optimized" (good for reminders)
+      next.battery = !(await notifee.isBatteryOptimizationEnabled());
+    } catch (e) { next.battery = true; }
+    setPermStatus((prev) => ({ ...next, fullScreen: prev.fullScreen }));
+    return next;
+  };
+
+  const requestMicPerm = async () => {
+    try { await ExpoSpeechRecognitionModule.requestPermissionsAsync(); } catch (e) {}
+    refreshPermStatus();
+  };
+  const requestNotifPerm = async () => {
+    try { await notifee.requestPermission(); } catch (e) {}
+    if (Platform.OS === 'android' && Platform.Version >= 33) {
+      try { await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS); } catch (e) {}
+    }
+    refreshPermStatus();
+  };
+  const requestExactPerm = async () => {
+    try { await notifee.openAlarmPermissionSettings(); } catch (e) {}
+  };
+  const requestFullScreenPerm = async () => {
+    // Android 14+ manages this in app settings; no API reports its state,
+    // so visiting the settings step completes this setup item.
+    setPermStatus((prev) => ({ ...prev, fullScreen: true }));
+    try { await Linking.openSettings(); } catch (e) {}
+  };
+  const requestBatteryPerm = async () => {
+    try {
+      if (await notifee.isBatteryOptimizationEnabled()) {
+        await notifee.openBatteryOptimizationSettings();
+      } else {
+        const info = await notifee.getPowerManagerInfo();
+        if (info && info.activity) await notifee.openPowerManagerSettings();
+      }
+    } catch (e) {}
+  };
+  const finishSetup = async () => {
+    await AsyncStorage.setItem('brainbox-setup-v1', new Date().toISOString()).catch(() => {});
+    setSetupDone(true);
+  };
+  const setupReady = permStatus.mic && permStatus.notif && permStatus.exact
+    && permStatus.battery && permStatus.fullScreen;
+
+  // Welcome splash: logo + slogan + gold loading bar, ~2.2s on every launch.
+  useEffect(() => {
+    Animated.timing(welcomeBar, { toValue: 1, duration: 2000, useNativeDriver: false }).start();
+    const timer = setTimeout(() => setShowWelcome(false), 2200);
+    return () => clearTimeout(timer);
+  }, [welcomeBar]);
+
+  // Keep permission status fresh when returning from system settings.
+  useEffect(() => {
+    if (setupDone) return undefined;
+    refreshPermStatus();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshPermStatus();
+    });
+    return () => sub.remove();
+  }, [setupDone]);
 
   // Drawer slide-in from the language's side (right in Arabic, left in English).
   useEffect(() => {
@@ -916,12 +1032,6 @@ function App() {
   const fg = isDark ? '#FFFFFF' : '#1A160E';
   const muted = isDark ? '#B8AE9C' : '#6B6252';
 
-  const offlineBanner = !isOnline ? (
-    <View style={styles.offlineBanner}>
-      <Ionicons name="cloud-offline-outline" size={16} color="#000" />
-      <Text style={styles.offlineBannerText}>{t.offlineBanner}</Text>
-    </View>
-  ) : null;
 
   const alarmDate = activeAlarm ? new Date(activeAlarm.time) : null;
   const alarmTimeLabel = alarmDate
@@ -933,7 +1043,7 @@ function App() {
     <Modal visible={!!activeAlarm} animationType="fade" onRequestClose={cancelAlarm}>
       <View style={[styles.alarmWrap, { direction: dir }]}>
         <StatusBar barStyle="light-content" />
-        <Image source={require('./assets/icon.png')} style={styles.alarmLogo} resizeMode="contain" />
+        <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
         <Text style={styles.alarmNow}>{t.alarmNow}</Text>
         <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
         <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
@@ -967,61 +1077,122 @@ function App() {
     <View>
       {t.termsSections.map(([head, body]) => (
         <View key={head} style={{ marginBottom: 16 }}>
-          <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, textAlign: align, marginBottom: 5 }}>{head}</Text>
-          <Text style={{ color: '#EDE6D6', fontSize: 13.5, lineHeight: 22, textAlign: align }}>{body}</Text>
+          <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16, textAlign: align, marginBottom: 5 }}>{head}</Text>
+          <Text style={{ color: '#EDE6D6', fontSize: 14.5, lineHeight: 24, textAlign: align }}>{body}</Text>
         </View>
       ))}
     </View>
   );
 
-  if (!authReady || termsAccepted === null) {
-    return (
-      <View style={[styles.center, { flex: 1, backgroundColor: '#070707' }]}>
-        <LogoName size={72} fontSize={30} />
-        {alarmModal}
+  // Welcome splash on every launch (approved design): simplified symmetric
+  // golden brain, BrainBox, «يومك.. تحت السيطرة», gold loading bar.
+  const welcomeScreen = (
+    <View style={styles.welcomeWrap}>
+      <StatusBar barStyle="light-content" />
+      <Image source={require('./assets/logo.png')} style={styles.welcomeLogo} resizeMode="contain" />
+      <Text style={styles.welcomeName}>
+        <Text style={{ color: '#FFFFFF' }}>Brain</Text>
+        <Text style={{ color: GOLD }}>Box</Text>
+      </Text>
+      <Text style={styles.welcomeSlogan}>{t.daySlogan}</Text>
+      <Text style={styles.welcomeSub}>{t.slogan}</Text>
+      <View style={styles.welcomeBarTrack}>
+        <Animated.View style={[styles.welcomeBarFill, {
+          width: welcomeBar.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }),
+        }]} />
       </View>
-    );
+      {alarmModal}
+    </View>
+  );
+
+  if (showWelcome || !authReady || setupDone === null) {
+    return welcomeScreen;
   }
 
-  // First launch: terms must be accepted before entering the app.
-  if (!termsAccepted) {
+  // First run setup: options only (language, theme, prayer alerts) plus the
+  // essential permissions. Background + full-screen reminders are a basic
+  // requirement of installation, not an optional toggle. No terms screen
+  // here; terms live in Settings.
+  if (!setupDone) {
+    const permRow = (icon, title, desc, granted, onPress) => (
+      <TouchableOpacity onPress={onPress} disabled={granted}
+        style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
+        <Ionicons name={icon} size={26} color={granted ? '#10B981' : GOLD} />
+        <View style={{ flex: 1, marginHorizontal: 10 }}>
+          <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16, textAlign: align }}>{title}</Text>
+          <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>{desc}</Text>
+        </View>
+        <Text style={{ color: granted ? '#10B981' : GOLD, fontWeight: '900', fontSize: 13 }}>
+          {granted ? t.permGranted : t.permTapEnable}
+        </Text>
+      </TouchableOpacity>
+    );
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
         <StatusBar barStyle="light-content" />
-        <View style={{ alignItems: 'center', paddingTop: 22, paddingHorizontal: 22 }}>
-          <Image source={require('./assets/icon.png')} style={{ width: 84, height: 84 }} resizeMode="contain" />
-          <Text style={{ fontSize: 26, fontWeight: '900', marginTop: 4 }}>
-            <Text style={{ color: '#FFFFFF' }}>Brain</Text>
-            <Text style={{ color: GOLD }}>Box</Text>
-          </Text>
-          <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '900', textAlign: 'center', marginTop: 14 }}>
-            {t.termsTitle}
-          </Text>
-          <View style={[styles.optionRow, { marginTop: 14, justifyContent: 'center' }]}>
+        <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingVertical: 24 }}>
+          <View style={{ alignItems: 'center', marginBottom: 8 }}>
+            <Image source={require('./assets/logo.png')} style={{ width: 92, height: 92 }} resizeMode="contain" />
+            <Text style={{ fontSize: 27, fontWeight: '900', marginTop: 2 }}>
+              <Text style={{ color: '#FFFFFF' }}>Brain</Text>
+              <Text style={{ color: GOLD }}>Box</Text>
+            </Text>
+            <Text style={{ color: '#FFFFFF', fontSize: 21, fontWeight: '900', textAlign: 'center', marginTop: 12 }}>
+              {t.setupTitle}
+            </Text>
+            <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 14, lineHeight: 22, textAlign: 'center', marginTop: 6 }}>
+              {t.setupSub}
+            </Text>
+          </View>
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appLanguage}</Text>
+          <View style={[styles.optionRow, { flexDirection: rowDir }]}>
             {[{ id: 'ar', label: 'العربية' }, { id: 'en', label: 'English' }].map(o => (
               <TouchableOpacity key={o.id} onPress={() => changeLanguage(o.id)}
                 style={[styles.optionChip, { backgroundColor: '#14110A' }, language === o.id && styles.optionChipActive]}>
-                <Text style={{ color: language === o.id ? '#000' : '#FFFFFF', fontWeight: '800' }}>{o.label}</Text>
+                <Text style={{ color: language === o.id ? '#000' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>{o.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
-        </View>
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 22, paddingVertical: 18 }}>
-          {termsBody}
-        </ScrollView>
-        <View style={{ paddingHorizontal: 22, paddingBottom: 24 }}>
-          <TouchableOpacity onPress={() => setTermsChecked(!termsChecked)}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-            <Ionicons name={termsChecked ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
-            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13.5, flex: 1, textAlign: align, lineHeight: 20 }}>
-              {t.termsAgreeCheck}
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appTheme}</Text>
+          <View style={[styles.optionRow, { flexDirection: rowDir }]}>
+            <TouchableOpacity onPress={() => changeTheme(true)}
+              style={[styles.optionChip, { backgroundColor: '#14110A' }, isDark && styles.optionChipActive]}>
+              <Text style={{ color: isDark ? '#000' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>{t.darkMode}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => changeTheme(false)}
+              style={[styles.optionChip, { backgroundColor: '#14110A' }, !isDark && styles.optionChipActive]}>
+              <Text style={{ color: !isDark ? '#000' : '#FFFFFF', fontWeight: '800', fontSize: 15 }}>{t.lightMode}</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
+          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
+            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
+            <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
+              {t.prayerAlertsLabel} • Cairo, Egypt
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={acceptTerms} disabled={!termsChecked}
-            style={[styles.goldBtn, !termsChecked && { opacity: 0.4 }]}>
-            <Text style={styles.goldBtnText}>{t.termsAgreeBtn}</Text>
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.requiredPerms}</Text>
+          {permRow('mic-outline', t.micPerm, t.micPermDesc, permStatus.mic, requestMicPerm)}
+          {permRow('notifications-outline', t.notifPerm, t.notifPermDesc, permStatus.notif, requestNotifPerm)}
+          {permRow('alarm-outline', t.exactAlarm, t.exactPermDesc, permStatus.exact, requestExactPerm)}
+          {permRow('expand-outline', t.fullScreenAlarm, t.fullScreenPermDesc, permStatus.fullScreen, requestFullScreenPerm)}
+          {permRow('battery-charging-outline', t.backgroundPerm, t.backgroundPermDesc, permStatus.battery, requestBatteryPerm)}
+
+          {!setupReady && (
+            <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 14, textAlign: 'center', marginTop: 12 }}>
+              {t.setupHint}
+            </Text>
+          )}
+          <TouchableOpacity onPress={finishSetup} disabled={!setupReady}
+            style={[styles.goldBtn, { marginTop: 16, opacity: setupReady ? 1 : 0.4 }]}>
+            <Text style={styles.goldBtnText}>{t.setupStart}</Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
         {alarmModal}
       </SafeAreaView>
     );
@@ -1031,9 +1202,8 @@ function App() {
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
         <StatusBar barStyle="light-content" />
-        {offlineBanner}
         <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
-          <Image source={require('./assets/icon.png')} style={styles.loginLogo} resizeMode="contain" />
+          <Image source={require('./assets/logo.png')} style={styles.loginLogo} resizeMode="contain" />
           <Text style={styles.loginName}>
             <Text style={{ color: '#FFFFFF' }}>Brain</Text>
             <Text style={{ color: GOLD }}>Box</Text>
@@ -1071,11 +1241,11 @@ function App() {
             </TouchableOpacity>
             {!isSignUp && (
               <TouchableOpacity onPress={handleForgotPassword} style={styles.linkBtn}>
-                <Text style={{ color: muted, fontWeight: '700', fontSize: 13 }}>{t.forgot}</Text>
+                <Text style={{ color: muted, fontWeight: '700', fontSize: 14 }}>{t.forgot}</Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity onPress={() => setIsSignUp(!isSignUp)} style={styles.linkBtn}>
-              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 14 }}>
                 {isSignUp ? t.haveAccount : t.newUser}
                 <Text style={{ color: GOLD }}>{isSignUp ? t.doSignIn : t.doSignUp}</Text>
               </Text>
@@ -1120,14 +1290,13 @@ function App() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: bg, direction: dir }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-      {offlineBanner}
 
       <View style={[styles.header, { direction: 'ltr' }]}>
         {isRTL ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 38 }}>
             {isAdmin && (
               <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
-                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>Admin</Text>
+                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 12 }}>Admin</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1136,7 +1305,7 @@ function App() {
             <Ionicons name="menu" size={26} color={GOLD} />
           </TouchableOpacity>
         )}
-        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Image source={require('./assets/icon.png')} style={{width:34,height:34,borderRadius:17,borderWidth:1.5,borderColor:GOLD}} /><Text style={{fontSize:22,fontWeight:'900'}}><Text style={{color: isDark ? '#FFFFFF' : '#1A160E'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Image source={require('./assets/logo.png')} style={{width:40,height:40}} resizeMode="contain" /><Text style={{fontSize:23,fontWeight:'900'}}><Text style={{color: isDark ? '#FFFFFF' : '#1A160E'}}>Brain</Text><Text style={{color:GOLD}}>Box</Text></Text></View>
         {isRTL ? (
           <TouchableOpacity onPress={() => setShowDrawer(true)} style={styles.iconBtn}>
             <Ionicons name="menu" size={26} color={GOLD} />
@@ -1145,7 +1314,7 @@ function App() {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 38, justifyContent: 'flex-end' }}>
             {isAdmin && (
               <TouchableOpacity onPress={() => setShowAdminModal(true)} style={styles.adminBadge}>
-                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 11 }}>Admin</Text>
+                <MaterialCommunityIcons name="crown" size={13} color="#000" /><Text style={{ color: '#000', fontWeight: '900', fontSize: 12 }}>Admin</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1166,7 +1335,8 @@ function App() {
               }),
             }],
           }]}>
-            <View style={styles.drawerHead}>
+            <View style={[styles.drawerHead, { flexDirection: rowDir }]}>
+              <Image source={require('./assets/logo.png')} style={{ width: 52, height: 52 }} resizeMode="contain" />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.drawerGreeting, { textAlign: align }]}>{t.hello}, {displayName}</Text>
                 {!!user.email && <Text style={[styles.drawerEmail, { textAlign: align }]}>{user.email}</Text>}
@@ -1178,25 +1348,25 @@ function App() {
             <View style={styles.drawerDivider} />
             {isAdmin && (
               <TouchableOpacity
-                style={[styles.drawerItem, styles.drawerItemAdmin]}
+                style={[styles.drawerItem, styles.drawerItemAdmin, { flexDirection: rowDir }]}
                 onPress={() => { setShowDrawer(false); setShowAdminModal(true); }}>
                 <MaterialCommunityIcons name="crown" size={23} color={GOLD} />
-                <Text style={[styles.drawerItemText, { color: GOLD }]}>{t.manageUsers}</Text>
+                <Text style={[styles.drawerItemText, { color: GOLD, flex: 1, textAlign: align }]}>{t.manageUsers}</Text>
               </TouchableOpacity>
             )}
             {drawerItems.map(item => (
               <TouchableOpacity key={item.id}
-                style={[styles.drawerItem, activeTab === item.id && styles.drawerItemActive]}
+                style={[styles.drawerItem, activeTab === item.id && styles.drawerItemActive, { flexDirection: rowDir }]}
                 onPress={() => { setActiveTab(item.id); setShowDrawer(false); }}>
                 <Ionicons name={item.icon} size={22} color={GOLD} />
-                <Text style={[styles.drawerItemText, activeTab === item.id && { color: GOLD }]}>{item.label}</Text>
+                <Text style={[styles.drawerItemText, activeTab === item.id && { color: GOLD }, { flex: 1, textAlign: align }]}>{item.label}</Text>
               </TouchableOpacity>
             ))}
             <View style={{ flex: 1 }} />
             <View style={styles.drawerDivider} />
-            <TouchableOpacity style={styles.drawerItem} onPress={() => { setShowDrawer(false); signOut(auth); }}>
+            <TouchableOpacity style={[styles.drawerItem, { flexDirection: rowDir }]} onPress={() => { setShowDrawer(false); signOut(auth); }}>
               <Ionicons name="log-out-outline" size={22} color="#EF4444" />
-              <Text style={[styles.drawerItemText, { color: '#EF4444' }]}>{t.logout}</Text>
+              <Text style={[styles.drawerItemText, { color: '#EF4444', flex: 1, textAlign: align }]}>{t.logout}</Text>
             </TouchableOpacity>
           </Animated.View>
         </View>
@@ -1206,11 +1376,11 @@ function App() {
       <Modal visible={showOutOfVoice} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={[styles.modalCard, { backgroundColor: card }]}>
-            <Text style={{ fontSize: 34, textAlign: 'center' }}>🎬</Text>
-            <Text style={{ color: fg, fontSize: 19, fontWeight: '900', textAlign: 'center', marginVertical: 10 }}>
+            <Text style={{ fontSize: 35, textAlign: 'center' }}>🎬</Text>
+            <Text style={{ color: fg, fontSize: 20, fontWeight: '900', textAlign: 'center', marginVertical: 10 }}>
               {t.outOfVoiceTitle}
             </Text>
-            <Text style={{ color: muted, fontWeight: '700', textAlign: 'center', lineHeight: 22, marginBottom: 16 }}>
+            <Text style={{ color: muted, fontWeight: '700', textAlign: 'center', lineHeight: 24, marginBottom: 16 }}>
               {t.outOfVoiceMsg}
             </Text>
             <TouchableOpacity onPress={watchRewardedAd} disabled={adBusy}
@@ -1232,8 +1402,8 @@ function App() {
       <Modal visible={giftAmount > 0} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
           <View style={[styles.card, { backgroundColor: card, padding: 24, alignItems: 'center' }]}>
-            <Text style={{ fontSize: 40, marginBottom: 8 }}>🎁</Text>
-            <Text style={{ color: GOLD_DARK, fontSize: 18, fontWeight: '900', textAlign: 'center', marginBottom: 16 }}>
+            <Text style={{ fontSize: 41, marginBottom: 8 }}>🎁</Text>
+            <Text style={{ color: GOLD_DARK, fontSize: 19, fontWeight: '900', textAlign: 'center', marginBottom: 16 }}>
               {t.giftMsg(giftAmount)}
             </Text>
             <TouchableOpacity onPress={() => { setGiftAmount(0); setDoc(doc(db, 'users', user.uid), { pendingGift: 0 }, { merge: true }).catch(() => {}); }} style={[styles.goldBtn, { width: '100%' }]}>
@@ -1313,7 +1483,7 @@ function App() {
           <View style={[styles.quickRow, { backgroundColor: card }]}>
             <TextInput value={manualText} onChangeText={setManualText}
               placeholder={t.writeIdea} placeholderTextColor="#7A7264"
-              style={{ flex: 1, color: fg, textAlign: align, fontSize: 14 }} />
+              style={{ flex: 1, color: fg, textAlign: align, fontSize: 15 }} />
             <TouchableOpacity onPress={() => { if (manualText.trim()) { analyzeCommand(manualText); setManualText(''); } }}
               style={styles.sendBtn}>
               <Ionicons name="paper-plane" size={17} color="#000" />
@@ -1329,7 +1499,7 @@ function App() {
             <Ionicons name="search" size={18} color={GOLD} />
             <TextInput value={taskSearch} onChangeText={setTaskSearch}
               placeholder={t.searchTask} placeholderTextColor="#7A7264"
-              style={{ flex: 1, color: fg, textAlign: align, fontSize: 14, marginHorizontal: 8 }} />
+              style={{ flex: 1, color: fg, textAlign: align, fontSize: 15, marginHorizontal: 8 }} />
           </View>
           <View style={[styles.filterRow, { flexDirection: rowDir }]}>
             {[
@@ -1339,7 +1509,7 @@ function App() {
             ].map(f => (
               <TouchableOpacity key={f.id} onPress={() => setTaskFilter(f.id)}
                 style={[styles.filterChip, taskFilter === f.id && styles.filterChipActive]}>
-                <Text style={{ color: taskFilter === f.id ? '#000' : muted, fontWeight: '800', fontSize: 12 }}>{f.label}</Text>
+                <Text style={{ color: taskFilter === f.id ? '#000' : muted, fontWeight: '800', fontSize: 13 }}>{f.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -1352,7 +1522,7 @@ function App() {
                 <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id)).catch(() => {})}>
                   <Ionicons name="trash-outline" size={20} color="#EF4444" />
                 </TouchableOpacity>
-                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 15, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
+                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 16, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
                 <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed }).catch(() => {})}>
                   <Ionicons name={tk.completed ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
                 </TouchableOpacity>
@@ -1380,8 +1550,8 @@ function App() {
                     <Ionicons name="trash-outline" size={20} color="#EF4444" />
                   </TouchableOpacity>
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
-                    <Text style={{ color: fg, fontWeight: '800', fontSize: 15 }}>{ap.title}</Text>
-                    <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 13 }}>
+                    <Text style={{ color: fg, fontWeight: '800', fontSize: 16 }}>{ap.title}</Text>
+                    <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 14 }}>
                       ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {ap.time24} {ap.period === 'صباحًا' ? t.am : ap.period === 'مساءً' ? t.pm : (ap.period || '')}
                       {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
                     </Text>
@@ -1400,7 +1570,7 @@ function App() {
         <ScrollView contentContainerStyle={{ padding: 16 }}>
           <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.analysis}</Text>
           <View style={[styles.card, { backgroundColor: card, padding: 20, alignItems: 'center', marginBottom: 14 }]}>
-            <Text style={{ color: GOLD, fontSize: 44, fontWeight: '900' }}>{completionRate}%</Text>
+            <Text style={{ color: GOLD, fontSize: 45, fontWeight: '900' }}>{completionRate}%</Text>
             <Text style={{ color: muted, fontWeight: '700', marginTop: 4 }}>{t.completionRate}</Text>
             <View style={styles.progressTrack}>
               <View style={[styles.progressFill, { width: `${completionRate}%` }]} />
@@ -1415,8 +1585,8 @@ function App() {
             ].map(s => (
               <View key={s.label} style={[styles.card, styles.statCard, { backgroundColor: card }]}>
                 <Ionicons name={s.icon} size={24} color={GOLD} />
-                <Text style={{ color: fg, fontSize: 26, fontWeight: '900', marginTop: 6 }}>{s.value}</Text>
-                <Text style={{ color: muted, fontWeight: '700', fontSize: 12, marginTop: 2 }}>{s.label}</Text>
+                <Text style={{ color: fg, fontSize: 27, fontWeight: '900', marginTop: 6 }}>{s.value}</Text>
+                <Text style={{ color: muted, fontWeight: '700', fontSize: 13, marginTop: 2 }}>{s.label}</Text>
               </View>
             ))}
           </View>
@@ -1427,27 +1597,27 @@ function App() {
         <ScrollView contentContainerStyle={{ padding: 16 }}>
           <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.account}</Text>
           <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
-            <Text style={{ color: fg, fontSize: 20, fontWeight: '900', textAlign: align }}>{displayName}</Text>
+            <Text style={{ color: fg, fontSize: 21, fontWeight: '900', textAlign: align }}>{displayName}</Text>
             {!!user.email && (
-              <Text style={{ color: muted, fontSize: 13, fontWeight: '700', textAlign: align, marginTop: 5 }}>{user.email}</Text>
+              <Text style={{ color: muted, fontSize: 14, fontWeight: '700', textAlign: align, marginTop: 5 }}>{user.email}</Text>
             )}
             <View style={styles.drawerDivider} />
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={{ color: muted, fontWeight: '800' }}>{t.currentPlan}</Text>
-              <Text style={{ color: GOLD, fontSize: 17, fontWeight: '900' }}>{isVip ? 'VIP Unlimited ∞' : t.basic}</Text>
+              <Text style={{ color: GOLD, fontSize: 18, fontWeight: '900' }}>{isVip ? 'VIP Unlimited ∞' : t.basic}</Text>
             </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
               <Text style={{ color: muted, fontWeight: '800' }}>{t.voiceBalance}</Text>
-              <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{isVip ? t.unlimited : credits}</Text>
+              <Text style={{ color: fg, fontSize: 18, fontWeight: '900' }}>{isVip ? t.unlimited : credits}</Text>
             </View>
           </View>
-          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align, marginBottom: 14 }}>
+          <Text style={{ color: muted, fontSize: 13, lineHeight: 22, textAlign: align, marginBottom: 14 }}>
             {t.freeTrial}
           </Text>
 
           <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
-            <Text style={{ color: fg, fontSize: 17, fontWeight: '900', textAlign: align }}>{t.watchAdBtn}</Text>
-            <Text style={{ color: muted, fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 6 }}>{t.watchAdDesc}</Text>
+            <Text style={{ color: fg, fontSize: 18, fontWeight: '900', textAlign: align }}>{t.watchAdBtn}</Text>
+            <Text style={{ color: muted, fontSize: 14, lineHeight: 22, textAlign: align, marginTop: 6 }}>{t.watchAdDesc}</Text>
             <TouchableOpacity onPress={watchRewardedAd} disabled={adBusy}
               style={[styles.goldBtn, { width: '100%', marginTop: 14, opacity: adBusy ? 0.6 : 1 }]}>
               <Text style={styles.goldBtnText}>{adBusy ? t.adLoading : t.watchAdBtn}</Text>
@@ -1456,10 +1626,10 @@ function App() {
 
           <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14, borderColor: GOLD, borderWidth: 1 }]}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ color: fg, fontSize: 17, fontWeight: '900' }}>{t.unlimitedPlan} ∞</Text>
-              <Text style={{ color: GOLD, fontSize: 16, fontWeight: '900' }}>{t.priceEgp}</Text>
+              <Text style={{ color: fg, fontSize: 18, fontWeight: '900' }}>{t.unlimitedPlan} ∞</Text>
+              <Text style={{ color: GOLD, fontSize: 17, fontWeight: '900' }}>{t.priceEgp}</Text>
             </View>
-            <Text style={{ color: muted, fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 6 }}>{t.unlimitedDesc}</Text>
+            <Text style={{ color: muted, fontSize: 14, lineHeight: 22, textAlign: align, marginTop: 6 }}>{t.unlimitedDesc}</Text>
             {isVip && vipUntil ? (
               <Text style={{ color: GOLD, fontWeight: '800', textAlign: align, marginTop: 10 }}>
                 {t.subActive} • {t.subUntil(new Date(vipUntil).toLocaleDateString(isRTL ? 'ar-EG' : 'en-GB'))}
@@ -1477,11 +1647,11 @@ function App() {
           </View>
 
           {!!planNotice && (
-            <Text style={{ color: GOLD, fontSize: 13, fontWeight: '800', lineHeight: 21, textAlign: align }}>
+            <Text style={{ color: GOLD, fontSize: 14, fontWeight: '800', lineHeight: 23, textAlign: align }}>
               {planNotice}
             </Text>
           )}
-          <Text style={{ color: muted, fontSize: 12, lineHeight: 20, textAlign: align, marginTop: 8 }}>
+          <Text style={{ color: muted, fontSize: 13, lineHeight: 22, textAlign: align, marginTop: 8 }}>
             {t.plansSoon}
           </Text>
         </ScrollView>
@@ -1503,11 +1673,11 @@ function App() {
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appTheme}</Text>
           <View style={[styles.optionRow, { flexDirection: rowDir }]}>
-            <TouchableOpacity onPress={() => setIsDark(true)}
+            <TouchableOpacity onPress={() => changeTheme(true)}
               style={[styles.optionChip, { backgroundColor: card }, isDark && styles.optionChipActive]}>
               <Text style={{ color: isDark ? '#000' : fg, fontWeight: '800' }}>{t.darkMode}</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => setIsDark(false)}
+            <TouchableOpacity onPress={() => changeTheme(false)}
               style={[styles.optionChip, { backgroundColor: card }, !isDark && styles.optionChipActive]}>
               <Text style={{ color: !isDark ? '#000' : fg, fontWeight: '800' }}>{t.lightMode}</Text>
             </TouchableOpacity>
@@ -1526,40 +1696,29 @@ function App() {
           </TouchableOpacity>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
-          <TouchableOpacity onPress={() => setPrayerAlerts(!prayerAlerts)}
+          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
             <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>Cairo, Egypt</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            onPress={async () => {
-              if (!exactAlarmEnabled) {
-                await notifee.openAlarmPermissionSettings().catch(() => {});
-              }
-            }}
-            style={[styles.card, styles.listCard, { backgroundColor: card, marginTop: 18 }]}>
-            <Ionicons name={exactAlarmEnabled ? 'alarm' : 'alarm-outline'} size={24} color={exactAlarmEnabled ? '#10B981' : '#EF4444'} />
-            <View style={{ flex: 1, marginHorizontal: 10 }}>
-              <Text style={{ color: fg, fontWeight: '700', textAlign: align }}>{t.exactAlarm}</Text>
-              <Text style={{ color: muted, fontWeight: '700', fontSize: 12, textAlign: align, marginTop: 3 }}>
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginTop: 18, marginBottom: 10 }]}>
+            <View style={{ flexDirection: rowDir, alignItems: 'center' }}>
+              <Ionicons name="expand-outline" size={26} color={GOLD} />
+              <Text style={{ color: fg, fontWeight: '800', fontSize: 16, flex: 1, textAlign: align, marginHorizontal: 10 }}>{t.bgStatus}</Text>
+              <Text style={{ color: exactAlarmEnabled ? '#10B981' : '#EF4444', fontWeight: '900', fontSize: 14 }}>
                 {exactAlarmEnabled ? t.exactAlarmOn : t.exactAlarmOff}
               </Text>
             </View>
-          </TouchableOpacity>
-
-          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Ionicons name="expand-outline" size={24} color={GOLD} />
-              <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>{t.fullScreenAlarm}</Text>
-            </View>
-            <Text style={{ color: muted, fontWeight: '600', fontSize: 12, lineHeight: 19, textAlign: align, marginTop: 8 }}>
-              {t.fullScreenNote}
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 21, textAlign: align, marginTop: 8 }}>
+              {t.bgStatusNote}
             </Text>
-            <TouchableOpacity onPress={() => Linking.openSettings().catch(() => {})}
-              style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
-              <Text style={styles.goldBtnText}>{t.openAppSettings}</Text>
-            </TouchableOpacity>
+            {!exactAlarmEnabled && (
+              <TouchableOpacity onPress={requestExactPerm}
+                style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
+                <Text style={styles.goldBtnText}>{t.openAppSettings}</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <TouchableOpacity onPress={() => setShowTerms(true)}
@@ -1580,7 +1739,7 @@ function App() {
           <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '85%', padding: 18 }]}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
               <TouchableOpacity onPress={() => setShowAdminModal(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
-              <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{t.manageUsers} ({allUsers.length})</Text>
+              <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.manageUsers} ({allUsers.length})</Text>
             </View>
             <ScrollView>
               {allUsers.map(u => {
@@ -1597,12 +1756,12 @@ function App() {
                     </View>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                       <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: Math.max(0, c - 1) }, { merge: true }).catch(() => {})} style={styles.stepBtn}>
-                        <Text style={{ color: GOLD, fontWeight: '900', fontSize: 18 }}>-</Text>
+                        <Text style={{ color: GOLD, fontWeight: '900', fontSize: 19 }}>-</Text>
                       </TouchableOpacity>
-                      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{c} {t.token}</Text>
+                      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{c} {t.token}</Text>
                       <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: c + 1 }, { merge: true }).catch(() => {})}
                         style={[styles.stepBtn, { backgroundColor: GOLD }]}>
-                        <Text style={{ color: '#000', fontWeight: '900', fontSize: 18 }}>+</Text>
+                        <Text style={{ color: '#000', fontWeight: '900', fontSize: 19 }}>+</Text>
                       </TouchableOpacity>
                     </View>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -1630,7 +1789,7 @@ function App() {
             <TouchableOpacity onPress={() => setShowTerms(false)} style={styles.drawerClose}>
               <Ionicons name="close" size={24} color={GOLD} />
             </TouchableOpacity>
-            <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 16, flex: 1, textAlign: 'center' }}>{t.termsTitle}</Text>
+            <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 17, flex: 1, textAlign: 'center' }}>{t.termsTitle}</Text>
             <View style={{ width: 38 }} />
           </View>
           <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
@@ -1651,7 +1810,7 @@ function App() {
         ].map(tab => (
           <TouchableOpacity key={tab.id} onPress={() => setActiveTab(tab.id)} style={[styles.tabItem, activeTab === tab.id && styles.tabItemActive]}>
             <Ionicons name={tab.icon} size={22} color={activeTab === tab.id ? GOLD : '#8A8172'} />
-            <Text style={{ color: activeTab === tab.id ? GOLD : '#8A8172', fontSize: 11, fontWeight: '800', marginTop: 3 }}>{tab.label}</Text>
+            <Text style={{ color: activeTab === tab.id ? GOLD : '#8A8172', fontSize: 12, fontWeight: '800', marginTop: 3 }}>{tab.label}</Text>
           </TouchableOpacity>
         ))}
       </View></View>
@@ -1666,39 +1825,52 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 6 },
   adminBadge: { backgroundColor: GOLD, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 4 },
 
+  welcomeWrap: {
+    flex: 1, backgroundColor: '#070707', alignItems: 'center', justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  welcomeLogo: { width: 210, height: 210 },
+  welcomeName: { fontSize: 46, fontWeight: '900', textAlign: 'center', marginTop: 14 },
+  welcomeSlogan: { color: '#FFFFFF', fontSize: 30, fontWeight: '900', textAlign: 'center', marginTop: 26 },
+  welcomeSub: { color: '#B8AE9C', fontSize: 17, fontWeight: '700', textAlign: 'center', marginTop: 10 },
+  welcomeBarTrack: {
+    width: '68%', height: 4, borderRadius: 2, marginTop: 72,
+    backgroundColor: 'rgba(245,184,46,0.22)', overflow: 'hidden',
+  },
+  welcomeBarFill: { height: '100%', borderRadius: 2, backgroundColor: GOLD },
   loginWrap: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22, paddingVertical: 28 },
   loginLogo: { width: 150, height: 150, marginBottom: 2 },
-  loginName: { fontSize: 38, fontWeight: '900', textAlign: 'center' },
-  loginSlogan: { color: '#FFFFFF', fontSize: 24, fontWeight: '900', textAlign: 'center', marginTop: 12 },
-  loginSub: { color: '#B8AE9C', fontSize: 13, textAlign: 'center', marginTop: 6, marginBottom: 22 },
+  loginName: { fontSize: 39, fontWeight: '900', textAlign: 'center' },
+  loginSlogan: { color: '#FFFFFF', fontSize: 25, fontWeight: '900', textAlign: 'center', marginTop: 12 },
+  loginSub: { color: '#B8AE9C', fontSize: 14, textAlign: 'center', marginTop: 6, marginBottom: 22 },
   loginCard: {
     width: '100%', backgroundColor: '#100E09', borderRadius: 24, borderWidth: 1,
     borderColor: 'rgba(245,184,46,0.4)', padding: 20,
   },
-  fieldLabel: { color: '#FFFFFF', fontWeight: '800', fontSize: 13, textAlign: 'right', marginBottom: 8, marginTop: 6 },
+  fieldLabel: { color: '#FFFFFF', fontWeight: '800', fontSize: 14, textAlign: 'right', marginBottom: 8, marginTop: 6 },
   inputRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1,
     borderColor: 'rgba(245,184,46,0.4)', borderRadius: 14, paddingHorizontal: 14,
     paddingVertical: 4, backgroundColor: '#171410', marginBottom: 8,
   },
-  inputFlex: { flex: 1, color: '#FFFFFF', textAlign: 'right', fontSize: 14, paddingVertical: 10 },
-  authError: { color: '#EF4444', fontSize: 12, fontWeight: '700', textAlign: 'right', marginVertical: 8 },
+  inputFlex: { flex: 1, color: '#FFFFFF', textAlign: 'right', fontSize: 15, paddingVertical: 10 },
+  authError: { color: '#EF4444', fontSize: 13, fontWeight: '700', textAlign: 'right', marginVertical: 8 },
   orRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 16 },
   orLine: { flex: 1, height: 1, backgroundColor: 'rgba(245,184,46,0.3)' },
-  orText: { color: '#B8AE9C', fontWeight: '700', fontSize: 12 },
+  orText: { color: '#B8AE9C', fontWeight: '700', fontSize: 13 },
   googleBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
     backgroundColor: '#FFFFFF', borderRadius: 14, paddingVertical: 13,
   },
-  googleG: { color: '#4285F4', fontSize: 18, fontWeight: '900' },
-  googleText: { color: '#1A160E', fontWeight: '800', fontSize: 14 },
+  googleG: { color: '#4285F4', fontSize: 19, fontWeight: '900' },
+  googleText: { color: '#1A160E', fontWeight: '800', fontSize: 15 },
   linkBtn: { marginTop: 14, alignItems: 'center' },
 
   homeWrap: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20, paddingTop: 18, paddingBottom: 24 },
-  mainTitle: { fontSize: 32, marginTop: 22, fontWeight: '900', textAlign: 'center' },
-  screenTitle: { fontSize: 24, fontWeight: '900', textAlign: 'right', marginBottom: 14 },
-  subText: { fontSize: 13, textAlign: 'center', marginTop: 8 },
-  hintText: { fontSize: 12, textAlign: 'center', marginTop: 6 },
+  mainTitle: { fontSize: 33, marginTop: 22, fontWeight: '900', textAlign: 'center' },
+  screenTitle: { fontSize: 25, fontWeight: '900', textAlign: 'right', marginBottom: 14 },
+  subText: { fontSize: 14, textAlign: 'center', marginTop: 8 },
+  hintText: { fontSize: 13, textAlign: 'center', marginTop: 6 },
   micWrap: {
     width: 210, height: 210, marginTop: 18,
     alignItems: 'center', justifyContent: 'center',
@@ -1739,12 +1911,7 @@ const styles = StyleSheet.create({
   },
   transcript: { color: GOLD, marginTop: 14, fontWeight: '700', textAlign: 'center' },
   notice: { color: '#EF4444', marginTop: 14, fontWeight: '800', textAlign: 'center' },
-  offlineBanner: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    backgroundColor: GOLD, paddingVertical: 8, paddingHorizontal: 14,
-  },
-  offlineBannerText: { color: '#000', fontWeight: '800', fontSize: 12.5, textAlign: 'center', flexShrink: 1 },
-  exampleText: { fontSize: 12, textAlign: 'center', marginTop: 26, marginBottom: 8 },
+  exampleText: { fontSize: 13, textAlign: 'center', marginTop: 26, marginBottom: 8 },
   quickRow: {
     flexDirection: 'row', alignItems: 'center', borderRadius: 26, borderWidth: 1,
     borderColor: 'rgba(245,184,46,0.55)', paddingHorizontal: 14, paddingVertical: 8, width: '90%', marginTop: 26,
@@ -1758,7 +1925,7 @@ const styles = StyleSheet.create({
   },
   input: { borderWidth: 1, borderColor: 'rgba(245,184,46,0.4)', borderRadius: 14, padding: 12, marginBottom: 12 },
   goldBtn: { backgroundColor: GOLD, borderRadius: 14, paddingVertical: 13, alignItems: 'center' },
-  goldBtnText: { color: '#000', fontWeight: '900', fontSize: 14 },
+  goldBtnText: { color: '#000', fontWeight: '900', fontSize: 15 },
   emptyText: { textAlign: 'center', marginTop: 40, fontWeight: '700' },
   fab: {
     position: 'absolute', bottom: 18, left: 18, width: 56, height: 56, borderRadius: 28,
@@ -1777,7 +1944,7 @@ const styles = StyleSheet.create({
   progressFill: { height: '100%', backgroundColor: GOLD, borderRadius: 5 },
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   statCard: { width: '47%', padding: 16, alignItems: 'center' },
-  settingsLabel: { fontWeight: '900', fontSize: 14, textAlign: 'right', marginTop: 18, marginBottom: 10 },
+  settingsLabel: { fontWeight: '900', fontSize: 15, textAlign: 'right', marginTop: 18, marginBottom: 10 },
   optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   optionChip: {
     borderWidth: 1, borderColor: 'rgba(245,184,46,0.45)', borderRadius: 14,
@@ -1796,8 +1963,8 @@ const styles = StyleSheet.create({
     paddingTop: 48, paddingBottom: 26, borderLeftWidth: 1, borderColor: 'rgba(245,184,46,0.45)',
   },
   drawerHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 },
-  drawerGreeting: { color: '#FFFFFF', fontSize: 21, fontWeight: '900', textAlign: 'right', lineHeight: 29 },
-  drawerEmail: { color: '#B8AE9C', fontSize: 12.5, fontWeight: '700', textAlign: 'right', marginTop: 4 },
+  drawerGreeting: { color: '#FFFFFF', fontSize: 22, fontWeight: '900', textAlign: 'right', lineHeight: 31 },
+  drawerEmail: { color: '#B8AE9C', fontSize: 13.5, fontWeight: '700', textAlign: 'right', marginTop: 4 },
   drawerClose: {
     width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center',
     borderWidth: 1, borderColor: 'rgba(245,184,46,0.4)', backgroundColor: 'rgba(245,184,46,0.08)',
@@ -1812,7 +1979,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(245,184,46,0.62)', marginBottom: 8,
   },
   drawerItemActive: { backgroundColor: 'rgba(245,184,46,0.14)', borderWidth: 1, borderColor: 'rgba(245,184,46,0.5)' },
-  drawerItemText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  drawerItemText: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
 
   tabBarWrap: { alignItems: 'center', paddingBottom: 14, paddingTop: 6 },
   tabBar: {
@@ -1826,27 +1993,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#100E09', borderWidth: 1, borderColor: 'rgba(245,184,46,0.55)',
     borderRadius: 24, paddingVertical: 10, paddingHorizontal: 14,
   },
-  summaryText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '800', textAlign: 'center' },
+  summaryText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800', textAlign: 'center' },
   recordCapsule: {
     width: '45%', alignItems: 'center', backgroundColor: '#100E09', borderWidth: 1,
     borderColor: 'rgba(245,184,46,0.55)', borderRadius: 24, paddingVertical: 9, marginTop: 4,
   },
-  recordText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-  vipLine: { color: GOLD, fontSize: 12, fontWeight: '800' },
+  recordText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  vipLine: { color: GOLD, fontSize: 13, fontWeight: '800' },
   alarmWrap: {
     flex: 1, backgroundColor: '#070707', alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: 28,
   },
   alarmLogo: { width: 120, height: 120, marginBottom: 18 },
-  alarmNow: { color: GOLD, fontSize: 20, fontWeight: '900', textAlign: 'center' },
-  alarmTime: { color: '#FFFFFF', fontSize: 64, fontWeight: '900', textAlign: 'center', marginVertical: 8 },
-  alarmTitle: { color: '#FFFFFF', fontSize: 26, fontWeight: '900', textAlign: 'center', lineHeight: 38, marginBottom: 36 },
+  alarmNow: { color: GOLD, fontSize: 21, fontWeight: '900', textAlign: 'center' },
+  alarmTime: { color: '#FFFFFF', fontSize: 65, fontWeight: '900', textAlign: 'center', marginVertical: 8 },
+  alarmTitle: { color: '#FFFFFF', fontSize: 27, fontWeight: '900', textAlign: 'center', lineHeight: 40, marginBottom: 36 },
   alarmDismissBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
     backgroundColor: GOLD, borderRadius: 30, paddingVertical: 18, paddingHorizontal: 44,
     width: '100%', elevation: 10,
   },
-  alarmDismissText: { color: '#000', fontWeight: '900', fontSize: 19 },
+  alarmDismissText: { color: '#000', fontWeight: '900', fontSize: 20 },
   alarmBtnRow: { flexDirection: 'row', gap: 12, width: '100%', marginTop: 16 },
   alarmSnoozeBtn: {
     flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 30,
@@ -1856,13 +2023,13 @@ const styles = StyleSheet.create({
     flex: 1, borderWidth: 1.5, borderColor: 'rgba(239,68,68,0.7)', borderRadius: 30,
     paddingVertical: 15, alignItems: 'center',
   },
-  alarmCancelText: { color: '#EF4444', fontWeight: '900', fontSize: 16 },
+  alarmCancelText: { color: '#EF4444', fontWeight: '900', fontSize: 17 },
   alarmSnoozeRow: { flexDirection: 'row', gap: 10, width: '100%', marginTop: 16 },
   alarmSnoozeChip: {
     flex: 1, borderWidth: 1.5, borderColor: 'rgba(245,184,46,0.6)', borderRadius: 24,
     paddingVertical: 14, alignItems: 'center',
   },
-  alarmSnoozeText: { color: GOLD, fontWeight: '900', fontSize: 16 },
+  alarmSnoozeText: { color: GOLD, fontWeight: '900', fontSize: 17 },
 });
 
 class ErrorBoundary extends React.Component {
@@ -1872,11 +2039,11 @@ class ErrorBoundary extends React.Component {
     if (this.state.error) {
       return (
         <SafeAreaView style={[styles.container, styles.center, { backgroundColor: '#070707', padding: 24 }]}>
-          <LogoName size={64} fontSize={26} />
-          <Text style={{ color: '#FFFFFF', fontSize: 15, textAlign: 'center', lineHeight: 24, marginTop: 18 }}>
+          <LogoName size={64} fontSize={27} />
+          <Text style={{ color: '#FFFFFF', fontSize: 16, textAlign: 'center', lineHeight: 26, marginTop: 18 }}>
             {'حصلت مشكلة أثناء فتح التطبيق. اقفله وافتحه تاني، ولو استمرت ابعت صورة الشاشة دي للدعم.\nSomething went wrong opening the app. Close and reopen it; if it persists, send this screenshot to support.'}
           </Text>
-          <Text style={{ color: '#8A8172', fontSize: 11, textAlign: 'center', marginTop: 14 }}>
+          <Text style={{ color: '#8A8172', fontSize: 12, textAlign: 'center', marginTop: 14 }}>
             {String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)}
           </Text>
         </SafeAreaView>
