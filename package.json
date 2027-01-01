@@ -1,6 +1,6 @@
 {
   "name": "brainbox",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "main": "expo/AppEntry.js",
   "scripts": {
     "start": "expo start",
@@ -11,6 +11,7 @@
     "@expo/vector-icons": "14.0.2",
     "@notifee/react-native": "7.8.2",
     "@react-native-async-storage/async-storage": "1.24.0",
+    "@react-native-community/netinfo": "11.3.1",
     "@react-native-google-signin/google-signin": "12.2.1",
     "expo": "~51.0.28",
     "expo-av": "~14.0.7",

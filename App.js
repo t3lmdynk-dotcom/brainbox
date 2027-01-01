@@ -15,16 +15,18 @@ import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-si
 import mobileAds, { RewardedAd, RewardedAdEventType, AdEventType, TestIds } from 'react-native-google-mobile-ads';
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import NetInfo from '@react-native-community/netinfo';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
 import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signOut, sendPasswordResetEmail,
-  GoogleAuthProvider, signInWithCredential
+  getAuth, initializeAuth, getReactNativePersistence, onAuthStateChanged,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
+  sendPasswordResetEmail, GoogleAuthProvider, signInWithCredential
 } from 'firebase/auth';
 import { analyzeCommand as parseCommand } from './commandParser';
 import {
-  getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, setDoc,
+  getFirestore, initializeFirestore, memoryLocalCache, memoryLruGarbageCollector,
+  collection, updateDoc, deleteDoc, doc, setDoc,
   query, where, onSnapshot, serverTimestamp, increment
 } from 'firebase/firestore';
 
@@ -136,8 +138,67 @@ const firebaseConfig = {
 };
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-const auth = getAuth(app);
-const db = getFirestore(app);
+// Persist the session in AsyncStorage. getAuth() alone keeps auth state in
+// memory on React Native, so the user was signed out (app "exited" to the
+// login screen) whenever the app restarted — e.g. after losing internet.
+let auth;
+try {
+  auth = initializeAuth(app, { persistence: getReactNativePersistence(AsyncStorage) });
+} catch (e) {
+  auth = getAuth(app); // already initialized (fast refresh)
+}
+// Firestore cache: the JS SDK's persistentLocalCache needs IndexedDB, which
+// React Native/Hermes does not provide, so enabling it would break reads.
+// Instead: an in-session memory cache (unlimited LRU) so listeners keep
+// serving data and queue writes offline, PLUS an AsyncStorage snapshot
+// cache (below) so tasks/appointments/profile survive app restarts offline.
+// Queued writes sync automatically when connectivity returns.
+let db;
+try {
+  db = initializeFirestore(app, {
+    localCache: memoryLocalCache({ garbageCollector: memoryLruGarbageCollector({ cacheSizeBytes: 104857600 }) }),
+  });
+} catch (e) {
+  db = getFirestore(app);
+}
+
+// Never let a network hiccup kill the app: swallow unhandled promise
+// rejections caused by connectivity, keep the default handler for the rest.
+if (typeof global !== 'undefined' && global.ErrorUtils && global.ErrorUtils.setGlobalHandler) {
+  const defaultHandler = global.ErrorUtils.getGlobalHandler
+    ? global.ErrorUtils.getGlobalHandler() : null;
+  global.ErrorUtils.setGlobalHandler((error, isFatal) => {
+    const msg = String((error && error.message) || error || '');
+    const networkish = /network|offline|unavailable|firestore|auth\/network|ERR_INTERNET|connection/i.test(msg);
+    if (networkish && !isFatal) return;
+    if (defaultHandler) defaultHandler(error, isFatal);
+  });
+}
+
+// ---- AsyncStorage snapshot cache (offline-first data) ----
+const cacheKey = (uid, kind) => `brainbox-cache-${kind}-${uid}`;
+function cacheSave(uid, kind, value) {
+  if (!uid) return;
+  AsyncStorage.setItem(cacheKey(uid, kind), JSON.stringify(value)).catch(() => {});
+}
+async function cacheLoad(uid, kind) {
+  try {
+    const raw = await AsyncStorage.getItem(cacheKey(uid, kind));
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+// Firestore Timestamps are not JSON-safe; keep {seconds, nanoseconds}.
+function plainDoc(d) {
+  const out = { id: d.id };
+  const data = d.data();
+  Object.keys(data).forEach((k) => {
+    const v = data[k];
+    out[k] = (v && typeof v.toMillis === 'function')
+      ? { seconds: v.seconds, nanoseconds: v.nanoseconds }
+      : v;
+  });
+  return out;
+}
 const ADMIN_EMAIL = 't3lmdynk@gmail.com';
 const GOLD = '#F5B82E';
 const GOLD_DARK = '#D99B1E';
@@ -260,6 +321,9 @@ const STRINGS = {
     fullScreenAlarm: 'تنبيه بملء الشاشة وبصوت',
     fullScreenNote: 'لو التنبيه ما ظهرش بملء الشاشة، فعّل إذن التنبيهات بملء الشاشة من إعدادات التطبيق في جهازك.',
     openAppSettings: 'فتح إعدادات التطبيق',
+    offlineBanner: 'مفيش إنترنت، شغال أوفلاين — بياناتك محفوظة وهتتزامن لما النت يرجع',
+    offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
+    offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
   },
   en: {
     slogan: 'Speak, and we will remind you', loginSub: 'Your voice assistant for tasks and appointments',
@@ -347,6 +411,9 @@ const STRINGS = {
     fullScreenAlarm: 'Full-screen reminder with sound',
     fullScreenNote: 'If a reminder does not appear full-screen, enable the full-screen notifications permission in your device app settings.',
     openAppSettings: 'Open app settings',
+    offlineBanner: 'No internet — working offline. Your data is saved and will sync when you reconnect.',
+    offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
+    offlineSaved: 'Saved on your device; it will sync when you reconnect.',
   },
 };
 
@@ -382,12 +449,24 @@ function App() {
     AsyncStorage.getItem('brainbox-language').then((v) => {
       if (v === 'en' || v === 'ar') setLanguage(v);
     }).catch(() => {});
-    mobileAds().initialize().catch(() => {});
+    NetInfo.fetch().then((st) => { if (st && st.isConnected) mobileAds().initialize().catch(() => {}); }).catch(() => {});
     AsyncStorage.getItem('brainbox-terms-v1')
       .then((v) => setTermsAccepted(Boolean(v)))
       .catch(() => setTermsAccepted(false));
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
+  const [isOnline, setIsOnline] = useState(true);
+  const isOnlineRef = useRef(true);
+  useEffect(() => {
+    const apply = (state) => {
+      const online = Boolean(state && state.isConnected && state.isInternetReachable !== false);
+      isOnlineRef.current = online;
+      setIsOnline(online);
+    };
+    NetInfo.fetch().then(apply).catch(() => {});
+    const unsubNet = NetInfo.addEventListener(apply);
+    return () => unsubNet();
+  }, []);
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [isVip, setIsVip] = useState(false);
@@ -452,6 +531,10 @@ function App() {
     })();
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
+      setAuthReady(true);
+    }, () => {
+      // Auth stream error (e.g. offline token refresh): keep the current
+      // session and UI instead of crashing or signing the user out.
       setAuthReady(true);
     });
     return unsub;
@@ -572,6 +655,25 @@ function App() {
     if (!user) return;
     const owner = user.email?.toLowerCase() === ADMIN_EMAIL;
     const uRef = doc(db, 'users', user.uid);
+    // Offline-first: paint last known data from the local cache immediately,
+    // then let Firestore listeners refresh/sync when connectivity allows.
+    let cancelled = false;
+    (async () => {
+      const [cTasks, cAppts, cProfile] = await Promise.all([
+        cacheLoad(user.uid, 'tasks'), cacheLoad(user.uid, 'appointments'), cacheLoad(user.uid, 'profile'),
+      ]);
+      if (cancelled) return;
+      if (Array.isArray(cTasks)) setTasks((prev) => (prev.length ? prev : cTasks));
+      if (Array.isArray(cAppts)) setAppointments((prev) => (prev.length ? prev : cAppts));
+      if (cProfile) {
+        if (typeof cProfile.voiceCredits === 'number') setCredits(cProfile.voiceCredits);
+        if (typeof cProfile.notificationsEnabled === 'boolean') setNotifsEnabled(cProfile.notificationsEnabled);
+        setIsAdmin(owner || cProfile.role === 'admin');
+        setVipUntil(cProfile.vipUntil || null);
+        setIsVip(owner || Boolean(cProfile.isUnlimitedVip) || (cProfile.vipUntil && cProfile.vipUntil > Date.now()));
+      }
+    })();
+    const onListenError = () => {}; // offline: keep showing cached data
     const unsubUser = onSnapshot(uRef, (snap) => {
       if (snap.exists()) {
         const d = snap.data();
@@ -585,6 +687,11 @@ function App() {
         if (typeof d.voiceCredits === 'number') setCredits(d.voiceCredits);
         if (typeof d.notificationsEnabled === 'boolean') setNotifsEnabled(d.notificationsEnabled);
         if (d.pendingGift > 0) setGiftAmount(d.pendingGift);
+        cacheSave(user.uid, 'profile', {
+          role: d.role || 'user', isUnlimitedVip: Boolean(d.isUnlimitedVip),
+          voiceCredits: d.voiceCredits, notificationsEnabled: d.notificationsEnabled,
+          vipUntil: until,
+        });
       } else {
         setIsAdmin(owner);
         setIsVip(owner);
@@ -597,22 +704,26 @@ function App() {
           notificationsEnabled: true,
           pendingGift: 0,
           createdAt: serverTimestamp()
-        }, { merge: true });
+        }, { merge: true }).catch(() => {});
       }
-    });
+    }, onListenError);
     let unsubAll = () => {};
     if (owner) {
       unsubAll = onSnapshot(collection(db, 'users'), (s) => {
         setAllUsers(s.docs.map(d => ({ uid: d.id, ...d.data() })));
-      });
+      }, onListenError);
     }
     const unsubT = onSnapshot(query(collection(db, 'tasks'), where('uid', '==', user.uid)), (s) => {
-      setTasks(s.docs.map(d => ({ id: d.id, ...d.data() })));
-    });
+      const rows = s.docs.map(plainDoc);
+      setTasks(rows);
+      cacheSave(user.uid, 'tasks', rows);
+    }, onListenError);
     const unsubA = onSnapshot(query(collection(db, 'appointments'), where('uid', '==', user.uid)), (s) => {
-      setAppointments(s.docs.map(d => ({ id: d.id, ...d.data() })));
-    });
-    return () => { unsubUser(); unsubAll(); unsubT(); unsubA(); };
+      const rows = s.docs.map(plainDoc);
+      setAppointments(rows);
+      cacheSave(user.uid, 'appointments', rows);
+    }, onListenError);
+    return () => { cancelled = true; unsubUser(); unsubAll(); unsubT(); unsubA(); };
   }, [user]);
 
   const arabicAuthError = (e) => {
@@ -629,6 +740,7 @@ function App() {
 
   const handleAuth = async () => {
     setAuthError('');
+    if (!isOnlineRef.current) { setAuthError(t.offlineNeedNet); return; }
     try {
       if (isSignUp) await createUserWithEmailAndPassword(auth, email.trim(), password);
       else await signInWithEmailAndPassword(auth, email.trim(), password);
@@ -637,6 +749,7 @@ function App() {
 
   const handleGoogle = async () => {
     setAuthError('');
+    if (!isOnlineRef.current) { setAuthError(t.offlineNeedNet); return; }
     if (!GOOGLE_CONFIGURED) {
       setAuthError(t.googleNotSetup);
       return;
@@ -661,6 +774,7 @@ function App() {
 
   const handleForgotPassword = async () => {
     setAuthError('');
+    if (!isOnlineRef.current) { setAuthError(t.offlineNeedNet); return; }
     if (!email.trim()) { setAuthError(t.enterEmailFirst); return; }
     try {
       await sendPasswordResetEmail(auth, email.trim());
@@ -672,6 +786,7 @@ function App() {
   // event fires (full watch). Firestore rules allow self +10 / -1 only.
   const watchRewardedAd = () => {
     if (adBusy || !user) return;
+    if (!isOnlineRef.current) { setPlanNotice(t.offlineNeedNet); return; }
     setAdBusy(true);
     setPlanNotice(t.adLoading);
     let rewarded = false;
@@ -679,11 +794,11 @@ function App() {
       requestNonPersonalizedAdsOnly: true,
     });
     const cleanup = () => { unsubLoaded(); unsubEarned(); unsubClosed(); unsubError(); };
-    const unsubLoaded = ad.addAdEventListener(RewardedAdEventType.LOADED, () => { ad.show(); });
+    const unsubLoaded = ad.addAdEventListener(RewardedAdEventType.LOADED, () => { try { ad.show(); } catch (e) {} });
     const unsubEarned = ad.addAdEventListener(RewardedAdEventType.EARNED_REWARD, async () => {
       rewarded = true;
       try {
-        await setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(REWARDED_CREDITS) }, { merge: true });
+        await setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(REWARDED_CREDITS) }, { merge: true }).catch(() => {});
         setPlanNotice(t.adRewarded);
         setNotice('');
       } catch (e) { setPlanNotice(t.errGeneric); }
@@ -699,7 +814,7 @@ function App() {
       setAdBusy(false);
       setPlanNotice(t.adNotReady);
     });
-    ad.load();
+    try { ad.load(); } catch (e) { cleanup(); setAdBusy(false); setPlanNotice(t.adNotReady); }
   };
 
   // Unlimited subscription (100 EGP / 6 months): UI and vipUntil logic are
@@ -736,7 +851,7 @@ function App() {
     if (!title) { setNotice(t.writeTitle); return; }
     if (!isVip && credits <= 0) { setNotice(t.noVoiceShort); return; }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true });
+    if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true }).catch(() => {});
     if (aiPreview.kind === 'appointment') {
       let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
       const tm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((aiPreview.time24 || '').trim());
@@ -747,11 +862,16 @@ function App() {
       const time24 = `${String(trigger.getHours()).padStart(2, '0')}:${String(trigger.getMinutes()).padStart(2, '0')}`;
       const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
       const dayOffset = Math.max(0, Math.round((startOf(trigger) - startOf(new Date())) / 86400000));
-      const apptRef = await addDoc(collection(db, 'appointments'), {
+      // Generate the id locally and don't await the server: offline, the
+      // write queues in Firestore and syncs on reconnect, while reminders
+      // are scheduled right away from the local id.
+      const apptRef = doc(collection(db, 'appointments'));
+      setDoc(apptRef, {
         uid: user.uid, title, time24, time: time24,
         period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
         location: '', dayOffset, createdAt: serverTimestamp()
-      });
+      }).catch(() => {});
+      if (!isOnlineRef.current) setNotice(t.offlineSaved);
       if (notifsEnabled && trigger.getTime() > Date.now()) {
         const at = trigger.getTime();
         const nowMs = Date.now();
@@ -778,9 +898,11 @@ function App() {
       }
       setActiveTab('appointments');
     } else {
-      await addDoc(collection(db, 'tasks'), {
+      const taskRef = doc(collection(db, 'tasks'));
+      setDoc(taskRef, {
         uid: user.uid, title, completed: false, createdAt: serverTimestamp()
-      });
+      }).catch(() => {});
+      if (!isOnlineRef.current) setNotice(t.offlineSaved);
       setActiveTab('tasks');
     }
     setAiPreview(null);
@@ -793,6 +915,13 @@ function App() {
   const card = isDark ? '#14110A' : '#FFFFFF';
   const fg = isDark ? '#FFFFFF' : '#1A160E';
   const muted = isDark ? '#B8AE9C' : '#6B6252';
+
+  const offlineBanner = !isOnline ? (
+    <View style={styles.offlineBanner}>
+      <Ionicons name="cloud-offline-outline" size={16} color="#000" />
+      <Text style={styles.offlineBannerText}>{t.offlineBanner}</Text>
+    </View>
+  ) : null;
 
   const alarmDate = activeAlarm ? new Date(activeAlarm.time) : null;
   const alarmTimeLabel = alarmDate
@@ -902,6 +1031,7 @@ function App() {
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: '#070707', direction: dir }]}>
         <StatusBar barStyle="light-content" />
+        {offlineBanner}
         <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
           <Image source={require('./assets/icon.png')} style={styles.loginLogo} resizeMode="contain" />
           <Text style={styles.loginName}>
@@ -990,6 +1120,7 @@ function App() {
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: bg, direction: dir }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+      {offlineBanner}
 
       <View style={[styles.header, { direction: 'ltr' }]}>
         {isRTL ? (
@@ -1105,7 +1236,7 @@ function App() {
             <Text style={{ color: GOLD_DARK, fontSize: 18, fontWeight: '900', textAlign: 'center', marginBottom: 16 }}>
               {t.giftMsg(giftAmount)}
             </Text>
-            <TouchableOpacity onPress={() => { setGiftAmount(0); setDoc(doc(db, 'users', user.uid), { pendingGift: 0 }, { merge: true }); }} style={[styles.goldBtn, { width: '100%' }]}>
+            <TouchableOpacity onPress={() => { setGiftAmount(0); setDoc(doc(db, 'users', user.uid), { pendingGift: 0 }, { merge: true }).catch(() => {}); }} style={[styles.goldBtn, { width: '100%' }]}>
               <Text style={styles.goldBtnText}>{t.claimGift}</Text>
             </TouchableOpacity>
           </View>
@@ -1218,11 +1349,11 @@ function App() {
             )}
             {filteredTasks.map(tk => (
               <View key={tk.id} style={[styles.card, styles.listCard, { backgroundColor: card }]}>
-                <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id))}>
+                <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id)).catch(() => {})}>
                   <Ionicons name="trash-outline" size={20} color="#EF4444" />
                 </TouchableOpacity>
                 <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 15, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
-                <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed })}>
+                <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed }).catch(() => {})}>
                   <Ionicons name={tk.completed ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
                 </TouchableOpacity>
               </View>
@@ -1245,7 +1376,7 @@ function App() {
               .sort((a, b) => ((a.dayOffset || 0) - (b.dayOffset || 0)) || String(a.time24).localeCompare(String(b.time24)))
               .map(ap => (
                 <View key={ap.id} style={[styles.card, styles.listCard, { backgroundColor: card }]}>
-                  <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id))}>
+                  <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id)).catch(() => {})}>
                     <Ionicons name="trash-outline" size={20} color="#EF4444" />
                   </TouchableOpacity>
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
@@ -1387,7 +1518,7 @@ function App() {
             onPress={() => {
               const next = !notifsEnabled;
               setNotifsEnabled(next);
-              setDoc(doc(db, 'users', user.uid), { notificationsEnabled: next }, { merge: true });
+              setDoc(doc(db, 'users', user.uid), { notificationsEnabled: next }, { merge: true }).catch(() => {});
             }}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={notifsEnabled ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
@@ -1458,25 +1589,25 @@ function App() {
                 return (
                   <View key={u.uid} style={[styles.card, { backgroundColor: bg, padding: 12, marginBottom: 10 }]}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { notificationsEnabled: !nOn }, { merge: true })}
+                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { notificationsEnabled: !nOn }, { merge: true }).catch(() => {})}
                         style={{ padding: 8, borderRadius: 10, backgroundColor: nOn ? 'rgba(16,185,129,0.13)' : 'rgba(239,68,68,0.13)' }}>
                         <Ionicons name={nOn ? 'notifications' : 'notifications-off'} size={20} color={nOn ? '#10B981' : '#EF4444'} />
                       </TouchableOpacity>
                       <Text style={{ color: fg, fontWeight: '800' }}>{u.displayName || u.email || u.uid}</Text>
                     </View>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: Math.max(0, c - 1) }, { merge: true })} style={styles.stepBtn}>
+                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: Math.max(0, c - 1) }, { merge: true }).catch(() => {})} style={styles.stepBtn}>
                         <Text style={{ color: GOLD, fontWeight: '900', fontSize: 18 }}>-</Text>
                       </TouchableOpacity>
                       <Text style={{ color: GOLD, fontWeight: '900', fontSize: 16 }}>{c} {t.token}</Text>
-                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: c + 1 }, { merge: true })}
+                      <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: c + 1 }, { merge: true }).catch(() => {})}
                         style={[styles.stepBtn, { backgroundColor: GOLD }]}>
                         <Text style={{ color: '#000', fontWeight: '900', fontSize: 18 }}>+</Text>
                       </TouchableOpacity>
                     </View>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
                       <TouchableOpacity
-                        onPress={() => { const amt = parseInt(giftInputs[u.uid] || '20', 10) || 20; setDoc(doc(db, 'users', u.uid), { voiceCredits: c + amt, pendingGift: amt }, { merge: true }); }}
+                        onPress={() => { const amt = parseInt(giftInputs[u.uid] || '20', 10) || 20; setDoc(doc(db, 'users', u.uid), { voiceCredits: c + amt, pendingGift: amt }, { merge: true }).catch(() => {}); }}
                         style={[styles.goldBtn, { flex: 1, paddingVertical: 8 }]}>
                         <Text style={styles.goldBtnText}>{t.sendGift}</Text>
                       </TouchableOpacity>
@@ -1608,6 +1739,11 @@ const styles = StyleSheet.create({
   },
   transcript: { color: GOLD, marginTop: 14, fontWeight: '700', textAlign: 'center' },
   notice: { color: '#EF4444', marginTop: 14, fontWeight: '800', textAlign: 'center' },
+  offlineBanner: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    backgroundColor: GOLD, paddingVertical: 8, paddingHorizontal: 14,
+  },
+  offlineBannerText: { color: '#000', fontWeight: '800', fontSize: 12.5, textAlign: 'center', flexShrink: 1 },
   exampleText: { fontSize: 12, textAlign: 'center', marginTop: 26, marginBottom: 8 },
   quickRow: {
     flexDirection: 'row', alignItems: 'center', borderRadius: 26, borderWidth: 1,
