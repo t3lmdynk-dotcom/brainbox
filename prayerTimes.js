@@ -1,11 +1,12 @@
 // Offline prayer-time calculation (no internet, no API key).
 // Solar-position algorithm in the PrayTimes tradition: from the date and
-// the capital's coordinates we derive Fajr, Sunrise, Dhuhr, Asr, Maghrib
-// and Isha using each country's customary calculation angles.
-//
-// Limits: coordinates are the capital's, so times can differ by a few
-// minutes in far-away cities; Ramadan-specific rules (Morocco's clock
-// change, Makkah's 120-minute Isha) are not applied.
+// the coordinates we derive Fajr, Sunrise, Dhuhr, Asr, Maghrib and Isha
+// using each country's customary calculation angles. Coordinates come
+// from the device GPS when the user allows it (so Port Said gets Port
+// Said times, not Cairo's); otherwise the capital's coordinates are
+// used and times can differ by a few minutes in far-away cities.
+// Ramadan-specific rules (Morocco's clock change, Makkah's 120-minute
+// Isha) are not applied.
 
 export const COUNTRIES = [
   { code: 'EG', nameAr: 'مصر', nameEn: 'Egypt', cityAr: 'القاهرة', cityEn: 'Cairo', lat: 30.0444, lng: 31.2357, tz: 2, fajr: 19.5, isha: 17.5, timeZone: 'Africa/Cairo' },
@@ -110,25 +111,27 @@ function hourAngle(angle, lat, decl) {
 
 // Returns { fajr, sunrise, dhuhr, asr, maghrib, isha } as Date objects
 // (absolute instants) for the given local calendar date in that country.
-export function prayerTimesFor(country, date) {
+export function prayerTimesFor(country, date, location) {
+  const lat = location && Number.isFinite(location.lat) ? location.lat : country.lat;
+  const lng = location && Number.isFinite(location.lng) ? location.lng : country.lng;
   const y = date.getFullYear();
   const m = date.getMonth() + 1;
   const d = date.getDate();
   const tz = tzOffsetFor(country, date);
-  const jd = julianDay(y, m, d) - country.lng / (15 * 24);
+  const jd = julianDay(y, m, d) - lng / (15 * 24);
   const { decl, eqt } = sunPosition(jd);
   const noon = fixHour(12 - eqt); // solar noon, UTC-ish frame before lng/tz
-  const midDay = noon + tz - country.lng / 15; // local clock time of Dhuhr
+  const midDay = noon + tz - lng / 15; // local clock time of Dhuhr
 
-  const fajr = midDay - hourAngle(country.fajr, country.lat, decl);
-  const sunrise = midDay - hourAngle(0.833, country.lat, decl);
-  const maghrib = midDay + hourAngle(0.833, country.lat, decl);
+  const fajr = midDay - hourAngle(country.fajr, lat, decl);
+  const sunrise = midDay - hourAngle(0.833, lat, decl);
+  const maghrib = midDay + hourAngle(0.833, lat, decl);
   // Asr (majority/Shafi'i): shadow = object height + noon shadow.
-  const asrAlt = Math.atan(1 / (1 + Math.tan(Math.abs(country.lat - decl) * D2R))) * R2D;
-  const asr = midDay + hourAngle(-asrAlt, country.lat, decl);
+  const asrAlt = Math.atan(1 / (1 + Math.tan(Math.abs(lat - decl) * D2R))) * R2D;
+  const asr = midDay + hourAngle(-asrAlt, lat, decl);
   const isha = country.ishaMinutes
     ? maghrib + country.ishaMinutes / 60
-    : midDay + hourAngle(country.isha, country.lat, decl);
+    : midDay + hourAngle(country.isha, lat, decl);
 
   const toDate = (hours) => new Date(Date.UTC(y, m - 1, d) + (hours - tz) * 3600000);
   return {
@@ -140,3 +143,38 @@ export function prayerTimesFor(country, date) {
     isha: toDate(isha),
   };
 }
+
+// Manual area fallback (Settings): if GPS does not settle, the user can
+// pick their city by hand. Automatic GPS remains the default.
+export const MANUAL_CITIES = [
+  { countryCode: 'EG', nameAr: 'القاهرة', nameEn: 'Cairo', lat: 30.0444, lng: 31.2357 },
+  { countryCode: 'EG', nameAr: 'الجيزة', nameEn: 'Giza', lat: 30.0131, lng: 31.2089 },
+  { countryCode: 'EG', nameAr: 'الإسكندرية', nameEn: 'Alexandria', lat: 31.2001, lng: 29.9187 },
+  { countryCode: 'EG', nameAr: 'بورسعيد', nameEn: 'Port Said', lat: 31.2653, lng: 32.3019 },
+  { countryCode: 'EG', nameAr: 'الإسماعيلية', nameEn: 'Ismailia', lat: 30.5965, lng: 32.2715 },
+  { countryCode: 'EG', nameAr: 'السويس', nameEn: 'Suez', lat: 29.9668, lng: 32.5498 },
+  { countryCode: 'EG', nameAr: 'المنصورة', nameEn: 'Mansoura', lat: 31.0409, lng: 31.3785 },
+  { countryCode: 'EG', nameAr: 'طنطا', nameEn: 'Tanta', lat: 30.7865, lng: 31.0004 },
+  { countryCode: 'EG', nameAr: 'الزقازيق', nameEn: 'Zagazig', lat: 30.5877, lng: 31.5020 },
+  { countryCode: 'EG', nameAr: 'بنها', nameEn: 'Benha', lat: 30.4667, lng: 31.1837 },
+  { countryCode: 'EG', nameAr: 'شبين الكوم', nameEn: 'Shebin El Kom', lat: 30.5549, lng: 31.0124 },
+  { countryCode: 'EG', nameAr: 'دمنهور', nameEn: 'Damanhur', lat: 31.0341, lng: 30.4682 },
+  { countryCode: 'EG', nameAr: 'كفر الشيخ', nameEn: 'Kafr El Sheikh', lat: 31.1107, lng: 30.9388 },
+  { countryCode: 'EG', nameAr: 'دمياط', nameEn: 'Damietta', lat: 31.4175, lng: 31.8144 },
+  { countryCode: 'EG', nameAr: 'المحلة الكبرى', nameEn: 'Mahalla', lat: 30.9766, lng: 31.1669 },
+  { countryCode: 'EG', nameAr: 'الفيوم', nameEn: 'Faiyum', lat: 29.3084, lng: 30.8428 },
+  { countryCode: 'EG', nameAr: 'بني سويف', nameEn: 'Beni Suef', lat: 29.0661, lng: 31.0994 },
+  { countryCode: 'EG', nameAr: 'المنيا', nameEn: 'Minya', lat: 28.1099, lng: 30.7503 },
+  { countryCode: 'EG', nameAr: 'أسيوط', nameEn: 'Asyut', lat: 27.1809, lng: 31.1837 },
+  { countryCode: 'EG', nameAr: 'سوهاج', nameEn: 'Sohag', lat: 26.5570, lng: 31.6948 },
+  { countryCode: 'EG', nameAr: 'قنا', nameEn: 'Qena', lat: 26.1642, lng: 32.7267 },
+  { countryCode: 'EG', nameAr: 'الأقصر', nameEn: 'Luxor', lat: 25.6872, lng: 32.6396 },
+  { countryCode: 'EG', nameAr: 'أسوان', nameEn: 'Aswan', lat: 24.0889, lng: 32.8998 },
+  { countryCode: 'EG', nameAr: 'الغردقة', nameEn: 'Hurghada', lat: 27.2579, lng: 33.8116 },
+  { countryCode: 'EG', nameAr: 'شرم الشيخ', nameEn: 'Sharm El Sheikh', lat: 27.9158, lng: 34.3300 },
+  { countryCode: 'EG', nameAr: 'العريش', nameEn: 'Arish', lat: 31.1325, lng: 33.7984 },
+  { countryCode: 'EG', nameAr: 'مرسى مطروح', nameEn: 'Marsa Matruh', lat: 31.3543, lng: 27.2373 },
+  ...COUNTRIES.filter((c) => c.code !== 'EG').map((c) => ({
+    countryCode: c.code, nameAr: c.cityAr, nameEn: c.cityEn, lat: c.lat, lng: c.lng,
+  })),
+];

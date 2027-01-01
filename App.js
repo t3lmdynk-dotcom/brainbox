@@ -17,6 +17,7 @@ import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import * as Contacts from 'expo-contacts';
+import * as Location from 'expo-location';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -25,7 +26,7 @@ import {
   sendPasswordResetEmail, GoogleAuthProvider, signInWithCredential
 } from 'firebase/auth';
 import { analyzeCommand as parseCommand } from './commandParser';
-import { COUNTRIES, PRAYER_KEYS, PRAYER_NAMES, countryByCode, detectCountryCode, prayerTimesFor } from './prayerTimes';
+import { COUNTRIES, MANUAL_CITIES, PRAYER_KEYS, PRAYER_NAMES, countryByCode, detectCountryCode, prayerTimesFor } from './prayerTimes';
 import {
   getFirestore, initializeFirestore, memoryLocalCache, memoryLruGarbageCollector,
   collection, updateDoc, deleteDoc, doc, setDoc,
@@ -213,7 +214,7 @@ async function scheduleAdhanNotification({ id, title, body, timestamp, prayerKey
 
 // (Re)schedule the daily adhan alarms from locally computed prayer times,
 // honoring the lead time and per-prayer switches. Called on launch, on
-// foreground, and whenever the toggle, country, language, or prayer
+// foreground, and whenever the toggle, area, language, or prayer
 // options change. Old adhan triggers are cleared first so nothing
 // duplicates. A long rolling horizon is scheduled every time, so prayer
 // times keep updating by themselves day after day even if the user does
@@ -221,7 +222,7 @@ async function scheduleAdhanNotification({ id, title, body, timestamp, prayerKey
 // precomputed for its own date (they shift by a minute or so daily).
 // Android gets 60 days (<=300 triggers); iOS caps pending local
 // notifications at 64, so it gets 12 days (<=60 triggers).
-async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
+async function rescheduleAdhan({ enabled, countryCode, lang, settings, location, locationLabel }) {
   try {
     const ids = await notifee.getTriggerNotificationIds();
     const old = (ids || []).filter((id) => String(id).startsWith(ADHAN_ID_PREFIX));
@@ -236,7 +237,7 @@ async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
   for (let offset = 0; offset < horizonDays; offset += 1) {
     const day = new Date();
     day.setDate(day.getDate() + offset);
-    const times = prayerTimesFor(country, day);
+    const times = prayerTimesFor(country, day, location);
     const stamp = `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
     for (const key of PRAYER_KEYS) {
       if (!opts.enabled[key]) continue;
@@ -255,11 +256,11 @@ async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
         title: lang === 'en' ? `🕌 Adhan — ${name}` : `🕌 الأذان — ${name}`,
         body: lead > 0
           ? (lang === 'en'
-            ? `${name} adhan in ${lead} minutes (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
-            : `أذان ${name} بعد ${lead} دقيقة (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`)
+            ? `${name} adhan in ${lead} minutes (${timeLabel}) — ${locationLabel || `${country.cityEn}, ${country.nameEn}`}`
+            : `أذان ${name} بعد ${lead} دقيقة (${timeLabel}) — ${locationLabel || `${country.cityAr}، ${country.nameAr}`}`)
           : (lang === 'en'
-            ? `It is time for ${name} (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
-            : `حان الآن أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`),
+            ? `It is time for ${name} (${timeLabel}) — ${locationLabel || `${country.cityEn}, ${country.nameEn}`}`
+            : `حان الآن أذان ${name} (${timeLabel}) — ${locationLabel || `${country.cityAr}، ${country.nameAr}`}`),
         timestamp: fireAt,
         prayerKey: key,
         prayerName: name,
@@ -713,7 +714,7 @@ const STRINGS = {
       ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
       ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
       ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
-      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. الاسم ورقم التليفون إجباري عند التسجيل وبيتحفظوا في حسابك عشان نبعت لك ملخص اليوم وعروض BrainBox على واتساب. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. لو فعّلت مزامنة جهات الاتصال، الأسماء والأرقام بتتقرأ على جهازك ومن حساب جوجل بتاعك بإذنك عشان زرار الاتصال والواتساب، وأي عميل جديد أو تعديل تحفظه بيرجع يتزامن على حساب جوجل بتاعك، ومفيش حاجة بتترفع على سيرفرنا. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. الاسم ورقم التليفون إجباري عند التسجيل وبيتحفظوا في حسابك عشان نبعت لك ملخص اليوم وعروض BrainBox على واتساب. منطقتك بتتحدد تلقائيًا من جهازك وموقعك بإذن الموقع لحساب مواقيت الصلاة على مدينتك الفعلية على الجهاز نفسه، وموقعك مش بيترفع على سيرفرنا. لو فعّلت مزامنة جهات الاتصال، الأسماء والأرقام بتتقرأ على جهازك ومن حساب جوجل بتاعك بإذنك عشان زرار الاتصال والواتساب، وأي عميل جديد أو تعديل تحفظه بيرجع يتزامن على حساب جوجل بتاعك، ومفيش حاجة بتترفع على سيرفرنا. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
       ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
       ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
     ],
@@ -728,8 +729,14 @@ const STRINGS = {
     openAppSettings: 'فتح إعدادات التطبيق',
     offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
     offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
-    country: 'الدولة (لمواقيت الصلاة)',
-    countryAuto: 'اتحددت تلقائيًا من جهازك، وتقدر تغيرها من الإعدادات.',
+    dialCode: 'كود الاتصال الدولي',
+    gpsLocation: 'المنطقة تلقائيًا (GPS)',
+    gpsLocationDesc: (place) => place ? `مواقيت الصلاة على ${place}` : 'مواقيت الصلاة على مدينتك الفعلية، من غير ما تختار المنطقة بنفسك.',
+    gpsDenied: 'إذن الموقع مش مفعّل، فالمواقيت على المدينة الافتراضية لمنطقتك. فعّل الموقع من إعدادات جهازك أو اختار مدينتك يدويًا من إعدادات الصلاة.',
+    gpsBusy: 'بنتعرف على منطقتك...',
+    manualArea: 'المنطقة يدويًا',
+    manualAreaDesc: 'لو الأوتوماتيك ما اتظبطش، اختار مدينتك بنفسك.',
+    manualAreaCurrent: (place) => `المنطقة اليدوية: ${place}`,
     todayPrayerTimes: 'مواقيت الصلاة النهاردة',
     phone: 'رقم التليفون *',
     phonePh: '01xxxxxxxxx',
@@ -889,7 +896,7 @@ const STRINGS = {
       ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
       ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
       ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
-      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Your name and phone number are required at sign-up and saved to your account so we can send your daily summary and BrainBox offers on WhatsApp. Your country is detected on your device to calculate prayer times locally. If you enable contacts sync, names and numbers are read on your device and from your Google account with your permission for the call/WhatsApp buttons, and any new or edited client you save syncs back to your Google account; nothing is uploaded to our server. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Your name and phone number are required at sign-up and saved to your account so we can send your daily summary and BrainBox offers on WhatsApp. Your area is detected automatically from your device and, with location permission, your GPS position to calculate prayer times for your actual city locally; your location is never uploaded to our server. If you enable contacts sync, names and numbers are read on your device and from your Google account with your permission for the call/WhatsApp buttons, and any new or edited client you save syncs back to your Google account; nothing is uploaded to our server. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
       ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
       ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
     ],
@@ -904,8 +911,14 @@ const STRINGS = {
     openAppSettings: 'Open app settings',
     offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
     offlineSaved: 'Saved on your device; it will sync when you reconnect.',
-    country: 'Country (for prayer times)',
-    countryAuto: 'Detected automatically from your device; change it in Settings.',
+    dialCode: 'International dialing code',
+    gpsLocation: 'Area automatically (GPS)',
+    gpsLocationDesc: (place) => place ? `Prayer times for ${place}` : 'Prayer times for your actual city, without choosing the area yourself.',
+    gpsDenied: 'Location permission is off, so times use the default city for your area. Enable location in your device settings or pick your city manually in prayer settings.',
+    gpsBusy: 'Detecting your area...',
+    manualArea: 'Area manually',
+    manualAreaDesc: 'If automatic detection does not settle, pick your city yourself.',
+    manualAreaCurrent: (place) => `Manual area: ${place}`,
     todayPrayerTimes: "Today's prayer times",
     phone: 'Phone number *',
     phonePh: '01xxxxxxxxx',
@@ -1020,14 +1033,36 @@ function App() {
     AsyncStorage.getItem('brainbox-country').then((v) => {
       setCountryCode(v && COUNTRIES.some((c) => c.code === v) ? v : detectCountryCode());
     }).catch(() => setCountryCode(detectCountryCode()));
+    AsyncStorage.multiGet(['brainbox-dial-country', 'brainbox-country']).then((pairs) => {
+      const v = (pairs[0] && pairs[0][1]) || (pairs[1] && pairs[1][1]);
+      if (v && COUNTRIES.some((c) => c.code === v)) setDialCountryCode(v);
+    }).catch(() => {});
+    AsyncStorage.getItem('brainbox-prayer-gps').then((v) => { if (v) setGpsEnabled(v === '1'); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-prayer-location').then((v) => {
+      if (v) { try { const loc = JSON.parse(v); if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) setPrayerLocation(loc); } catch (e) {} }
+    }).catch(() => {});
     AsyncStorage.getItem('brainbox-phone').then((v) => { if (v) { setPhoneInput(v); setLoginPhone(v); } }).catch(() => {});
     AsyncStorage.getItem('brainbox-name').then((v) => { if (v) setLoginName(v); }).catch(() => {});
     AsyncStorage.getItem('brainbox-daily-summary').then((v) => { if (v) setDailySummary(v === '1'); }).catch(() => {});
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
   const [prayerSettings, setPrayerSettings] = useState(DEFAULT_PRAYER_SETTINGS);
+  // Internal only, never shown as an option: the country (and with it the
+  // prayer calculation method) follows the GPS area or the manual city.
   const [countryCode, setCountryCode] = useState(() => detectCountryCode());
-  const [showCountryPicker, setShowCountryPicker] = useState(false);
+  // Phone dialing code is separate from prayer location: picking it on
+  // the sign-in screen must not move the prayer area or stop GPS.
+  const [dialCountryCode, setDialCountryCode] = useState(() => detectCountryCode());
+  const [showDialCodePicker, setShowDialCodePicker] = useState(false);
+  // Prayer area by GPS: automatic by default, no question or extra step
+  // for the user. Coordinates/city stay on the device; without location
+  // permission the default city for the detected area is used instead.
+  const [gpsEnabled, setGpsEnabled] = useState(true);
+  const [prayerLocation, setPrayerLocation] = useState(null); // {lat,lng,city,region,countryCode,updatedAt}
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [gpsNotice, setGpsNotice] = useState('');
+  const gpsRefreshRef = useRef(0);
+  const [showManualAreaPicker, setShowManualAreaPicker] = useState(false);
   const [phone, setPhone] = useState(''); // saved in Firestore profile
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneNotice, setPhoneNotice] = useState('');
@@ -1334,23 +1369,133 @@ function App() {
     setPrayerSettings(normalized);
     AsyncStorage.setItem('brainbox-prayer-settings', JSON.stringify(normalized)).catch(() => {});
   };
-  const changeCountry = (code) => {
-    setCountryCode(code);
-    setShowCountryPicker(false);
-    AsyncStorage.setItem('brainbox-country', code).catch(() => {});
+  const changeDialCountry = (code) => {
+    // Sign-in phone dialing code only; prayer country/area are untouched.
+    setDialCountryCode(code);
+    setShowDialCodePicker(false);
+    AsyncStorage.setItem('brainbox-dial-country', code).catch(() => {});
   };
-  // Real adhan alerts: (re)schedule a rolling 60-day horizon of prayers on
-  // launch, whenever the toggle/country/language changes, and on every
-  // return to foreground (so a new day is always covered).
-  useEffect(() => {
-    rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language, settings: prayerSettings }).catch(() => {});
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language, settings: prayerSettings }).catch(() => {});
+  // Detect the prayer area from GPS automatically: no in-app question,
+  // no region picker, no extra step. Only the system location dialog
+  // can appear (Android/iOS require it); if it is denied we silently
+  // fall back to the default city for the detected area. The city is
+  // shown, and coordinates never leave the device.
+  const refreshPrayerLocation = async (askPermission) => {
+    try {
+      let perm = await Location.getForegroundPermissionsAsync();
+      if (perm.status !== 'granted' && askPermission) {
+        perm = await Location.requestForegroundPermissionsAsync();
       }
+      if (perm.status !== 'granted') {
+        setGpsNotice(t.gpsDenied);
+        return null;
+      }
+      setGpsBusy(true);
+      let pos = await Location.getLastKnownPositionAsync().catch(() => null);
+      if (!pos || Date.now() - (pos.timestamp || 0) > 3600000) {
+        pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      }
+      const lat = pos && pos.coords && pos.coords.latitude;
+      const lng = pos && pos.coords && pos.coords.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      let city = ''; let region = ''; let iso = '';
+      try {
+        const places = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
+        const place = places && places[0];
+        if (place) {
+          city = place.city || place.subregion || place.district || '';
+          region = place.region || '';
+          iso = String(place.isoCountryCode || '').toUpperCase();
+        }
+      } catch (e) {}
+      const loc = { lat, lng, city, region, countryCode: iso, updatedAt: Date.now() };
+      setPrayerLocation(loc);
+      setGpsNotice('');
+      AsyncStorage.setItem('brainbox-prayer-location', JSON.stringify(loc)).catch(() => {});
+      if (iso && COUNTRIES.some((c) => c.code === iso)) {
+        setCountryCode(iso);
+        AsyncStorage.setItem('brainbox-country', iso).catch(() => {});
+      }
+      return loc;
+    } catch (e) {
+      return null;
+    } finally {
+      setGpsBusy(false);
+    }
+  };
+  const changeGpsEnabled = (on) => {
+    setGpsEnabled(on);
+    AsyncStorage.setItem('brainbox-prayer-gps', on ? '1' : '0').catch(() => {});
+    if (on) {
+      refreshPrayerLocation(true).catch(() => {});
+    } else {
+      setGpsNotice('');
+      if (!(prayerLocation && prayerLocation.manual)) {
+        setPrayerLocation(null);
+        AsyncStorage.removeItem('brainbox-prayer-location').catch(() => {});
+      }
+    }
+  };
+  // Manual area fallback inside prayer settings: automatic GPS is the
+  // default; this is only there if automatic detection does not settle.
+  // The manual city's country sets the calculation method internally.
+  const changeManualArea = (city) => {
+    const loc = {
+      lat: city.lat, lng: city.lng,
+      city: language === 'en' ? city.nameEn : city.nameAr,
+      region: '', countryCode: city.countryCode, manual: true, updatedAt: Date.now(),
+    };
+    setPrayerLocation(loc);
+    setGpsEnabled(false);
+    setGpsNotice('');
+    setShowManualAreaPicker(false);
+    if (city.countryCode) {
+      setCountryCode(city.countryCode);
+      AsyncStorage.setItem('brainbox-country', city.countryCode).catch(() => {});
+    }
+    AsyncStorage.setItem('brainbox-prayer-gps', '0').catch(() => {});
+    AsyncStorage.setItem('brainbox-prayer-location', JSON.stringify(loc)).catch(() => {});
+  };
+  // Automatic area: on launch and on return to foreground (throttled),
+  // refresh silently if permission is already granted; ask the system
+  // dialog once automatically when prayer alerts are on and we have no
+  // location yet, so the user never has to pick a region.
+  useEffect(() => {
+    if (!gpsEnabled || !prayerAlerts) return undefined;
+    const run = () => {
+      const now = Date.now();
+      if (now - gpsRefreshRef.current < 3600000 && prayerLocation) return;
+      gpsRefreshRef.current = now;
+      refreshPrayerLocation(!prayerLocation).catch(() => {});
+    };
+    run();
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') run(); });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gpsEnabled, prayerAlerts]);
+  // Real adhan alerts: (re)schedule a rolling 60-day horizon of prayers on
+  // launch, whenever the toggle/area/language changes, and on every
+  // return to foreground (so a new day is always covered).
+  const prayerPlaceLabel = (() => {
+    const c = countryByCode(countryCode);
+    if ((gpsEnabled || (prayerLocation && prayerLocation.manual)) && prayerLocation && (prayerLocation.city || prayerLocation.region)) {
+      const place = prayerLocation.city || prayerLocation.region;
+      return language === 'en' ? `${place}, ${c.nameEn}` : `${place}، ${c.nameAr}`;
+    }
+    return language === 'en' ? `${c.cityEn}, ${c.nameEn}` : `${c.cityAr}، ${c.nameAr}`;
+  })();
+  useEffect(() => {
+    const args = {
+      enabled: prayerAlerts, countryCode, lang: language, settings: prayerSettings,
+      location: (gpsEnabled || (prayerLocation && prayerLocation.manual)) ? prayerLocation : null, locationLabel: prayerPlaceLabel,
+    };
+    rescheduleAdhan(args).catch(() => {});
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') rescheduleAdhan(args).catch(() => {});
     });
     return () => sub.remove();
-  }, [prayerAlerts, countryCode, language, prayerSettings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prayerAlerts, countryCode, language, prayerSettings, gpsEnabled, prayerLocation]);
 
 
   const changeDailySummary = (on) => {
@@ -1758,13 +1903,13 @@ function App() {
   // manually in Account.
   const normalizePhone = (v) => String(v || '').replace(/[\s\-()]/g, '');
   const validPhone = (v) => v === '' || /^\+?[0-9]{7,15}$/.test(v);
-  // Local number -> E.164 using the selected country's dialing code.
+  // Local number -> E.164 using the chosen dialing code.
   const toE164 = (v) => {
     let n = normalizePhone(v);
     if (n.startsWith('00')) n = `+${n.slice(2)}`;
     if (n.startsWith('+')) return /^\+[0-9]{7,15}$/.test(n) ? n : '';
     n = n.replace(/^0+/, '');
-    const dial = DIAL_CODES[countryCode] || '20';
+    const dial = DIAL_CODES[dialCountryCode] || '20';
     const full = `+${dial}${n}`;
     return /^[0-9]{6,14}$/.test(n) && /^\+[0-9]{7,15}$/.test(full) ? full : '';
   };
@@ -1982,8 +2127,8 @@ function App() {
     await refreshPermStatus();
   };
   const finishSetup = async () => {
-    // No phone field here: the number is captured by phone sign-in and
-    // linked to the account automatically. Country stays for prayer times.
+    // No phone or country field here: the number is captured at sign-in,
+    // and the prayer country follows the GPS area / manual city internally.
     AsyncStorage.setItem('brainbox-country', countryCode).catch(() => {});
     await AsyncStorage.setItem('brainbox-setup-v2', new Date().toISOString()).catch(() => {});
     setSetupDone(true);
@@ -2401,13 +2546,18 @@ function App() {
     </Modal>
   );
 
-  // Prayer options under the prayer toggle (only when it is on):
-  // how many minutes before the prayer to alert, and an on/off switch
-  // for each of the five prayers.
+  // Prayer settings under the prayer toggle (only when it is on): the
+  // area/GPS and manual-city fallback live here, then how many minutes
+  // before the prayer to alert and an on/off switch for each prayer.
+  // There is no country option anywhere: the country and its calculation
+  // method follow the GPS area or the manual city internally.
   const prayerOptionsSection = (bgColor, fgColor, mutedColor) => {
     if (!prayerAlerts) return null;
     const names = PRAYER_NAMES[language === 'en' ? 'en' : 'ar'];
     return (
+      <>
+        {gpsLocationRow(bgColor, fgColor, mutedColor)}
+        {manualAreaRow(bgColor, fgColor, mutedColor)}
       <View style={[styles.card, { backgroundColor: bgColor, padding: 14, marginBottom: 10 }]}>
         <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 8 }}>
           {t.prayerLeadLabel}
@@ -2450,27 +2600,61 @@ function App() {
           );
         })}
       </View>
+      </>
     );
   };
 
   const country = countryByCode(countryCode);
-  const countryLabel = isRTL ? `${country.cityAr}، ${country.nameAr}` : `${country.cityEn}, ${country.nameEn}`;
-  const todayPrayers = prayerTimesFor(country, new Date());
-  const countryPickerModal = (
-    <Modal visible={showCountryPicker} transparent animationType="slide" onRequestClose={() => setShowCountryPicker(false)}>
+  const placeLabel = prayerPlaceLabel;
+  const todayPrayers = prayerTimesFor(country, new Date(), (gpsEnabled || (prayerLocation && prayerLocation.manual)) ? prayerLocation : null);
+  // GPS area row: one simple toggle like prayer alerts, no explanation
+  // beyond the detected city. On by default and automatic.
+  const gpsLocationRow = (bgColor, fgColor, mutedColor) => (
+    <TouchableOpacity onPress={() => changeGpsEnabled(!gpsEnabled)}
+      style={[styles.card, styles.listCard, { backgroundColor: bgColor, flexDirection: rowDir }]}>
+      <Ionicons name={gpsEnabled ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+      <View style={{ flex: 1, marginHorizontal: 10 }}>
+        <Text style={{ color: fgColor, fontWeight: '800', fontSize: 15, textAlign: align }}>{t.gpsLocation}</Text>
+        <Text style={{ color: mutedColor, fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
+          {gpsBusy ? t.gpsBusy : t.gpsLocationDesc(gpsEnabled && prayerLocation ? (prayerLocation.city || prayerLocation.region || '') : '')}
+        </Text>
+        {!!gpsNotice && gpsEnabled && (
+          <Text style={{ color: '#EF4444', fontWeight: '600', fontSize: 12, lineHeight: 18, textAlign: align, marginTop: 2 }}>{gpsNotice}</Text>
+        )}
+      </View>
+      <Ionicons name="location-outline" size={24} color={GOLD} />
+    </TouchableOpacity>
+  );
+  const manualAreaRow = (bgColor, fgColor, mutedColor) => (
+    <TouchableOpacity onPress={() => setShowManualAreaPicker(true)}
+      style={[styles.card, styles.listCard, { backgroundColor: bgColor, flexDirection: rowDir }]}>
+      <Ionicons name="map-outline" size={24} color={GOLD} />
+      <View style={{ flex: 1, marginHorizontal: 10 }}>
+        <Text style={{ color: fgColor, fontWeight: '800', fontSize: 15, textAlign: align }}>{t.manualArea}</Text>
+        <Text style={{ color: mutedColor, fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
+          {prayerLocation && prayerLocation.manual
+            ? t.manualAreaCurrent(prayerLocation.city || '')
+            : t.manualAreaDesc}
+        </Text>
+      </View>
+    </TouchableOpacity>
+  );
+  // Sign-in phone dialing-code picker only (not a prayer country option).
+  const dialCodePickerModal = (
+    <Modal visible={showDialCodePicker} transparent animationType="slide" onRequestClose={() => setShowDialCodePicker(false)}>
       <View style={styles.modalBackdrop}>
         <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '85%', padding: 18 }]}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
-            <TouchableOpacity onPress={() => setShowCountryPicker(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
-            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.country}</Text>
+            <TouchableOpacity onPress={() => setShowDialCodePicker(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.dialCode}</Text>
           </View>
           <ScrollView>
             {COUNTRIES.map((c) => (
-              <TouchableOpacity key={c.code} onPress={() => changeCountry(c.code)}
+              <TouchableOpacity key={c.code} onPress={() => changeDialCountry(c.code)}
                 style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
-                <Ionicons name={countryCode === c.code ? 'radio-button-on' : 'radio-button-off'} size={22} color={GOLD} />
+                <Ionicons name={dialCountryCode === c.code ? 'radio-button-on' : 'radio-button-off'} size={22} color={GOLD} />
                 <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
-                  {isRTL ? `${c.nameAr} — ${c.cityAr}` : `${c.nameEn} — ${c.cityEn}`}
+                  {isRTL ? `${c.nameAr} +${DIAL_CODES[c.code] || ''}` : `${c.nameEn} +${DIAL_CODES[c.code] || ''}`}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -2480,6 +2664,36 @@ function App() {
     </Modal>
   );
 
+
+  const manualAreaPickerModal = (
+    <Modal visible={showManualAreaPicker} transparent animationType="slide" onRequestClose={() => setShowManualAreaPicker(false)}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '85%', padding: 18 }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
+            <TouchableOpacity onPress={() => setShowManualAreaPicker(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.manualArea}</Text>
+          </View>
+          <ScrollView>
+            {MANUAL_CITIES.map((city) => {
+              const selected = Boolean(prayerLocation && prayerLocation.manual
+                && Math.abs(prayerLocation.lat - city.lat) < 0.001
+                && Math.abs(prayerLocation.lng - city.lng) < 0.001);
+              const c = countryByCode(city.countryCode);
+              return (
+                <TouchableOpacity key={`${city.countryCode}-${city.nameEn}`} onPress={() => changeManualArea(city)}
+                  style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
+                  <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={22} color={GOLD} />
+                  <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
+                    {isRTL ? `${city.nameAr} — ${c.nameAr}` : `${city.nameEn} — ${c.nameEn}`}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
 
   const followUpModal = (
     <Modal visible={!!followUpFor} transparent animationType="slide" onRequestClose={() => setFollowUpFor(null)}>
@@ -2642,21 +2856,11 @@ function App() {
           </View>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
-          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
-            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
-            <Ionicons name="globe-outline" size={26} color={GOLD} />
-            <View style={{ flex: 1, marginHorizontal: 10 }}>
-              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16, textAlign: align }}>{t.country}</Text>
-              <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
-                {countryLabel} • {t.countryAuto}
-              </Text>
-            </View>
-          </TouchableOpacity>
           <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
-              {t.prayerAlertsLabel} • {countryLabel}
+              {t.prayerAlertsLabel} • {placeLabel}
             </Text>
           </TouchableOpacity>
           {prayerOptionsSection('#14110A', '#FFFFFF', '#B8AE9C')}
@@ -2682,7 +2886,8 @@ function App() {
           </TouchableOpacity>
         </ScrollView>
         {alarmModal}
-        {countryPickerModal}
+        {dialCodePickerModal}
+        {manualAreaPickerModal}
       </SafeAreaView>
       </AppBackground>
     );
@@ -2713,9 +2918,9 @@ function App() {
             <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.phone}</Text>
             <View style={styles.inputRow}>
               <Ionicons name="call-outline" size={20} color={GOLD} />
-              <TouchableOpacity onPress={() => setShowCountryPicker(true)}>
+              <TouchableOpacity onPress={() => setShowDialCodePicker(true)}>
                 <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, paddingHorizontal: 6 }}>
-                  +{DIAL_CODES[countryCode] || '20'}
+                  +{DIAL_CODES[dialCountryCode] || '20'}
                 </Text>
               </TouchableOpacity>
               <TextInput value={loginPhone} onChangeText={setLoginPhone} placeholder={t.phonePh}
@@ -2773,7 +2978,8 @@ function App() {
           </View>
         </ScrollView>
         {alarmModal}
-        {countryPickerModal}
+        {dialCodePickerModal}
+        {manualAreaPickerModal}
       </SafeAreaView>
       </AppBackground>
     );
@@ -2807,9 +3013,9 @@ function App() {
             <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.phone}</Text>
             <View style={styles.inputRow}>
               <Ionicons name="call-outline" size={20} color={GOLD} />
-              <TouchableOpacity onPress={() => setShowCountryPicker(true)}>
+              <TouchableOpacity onPress={() => setShowDialCodePicker(true)}>
                 <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, paddingHorizontal: 6 }}>
-                  +{DIAL_CODES[countryCode] || '20'}
+                  +{DIAL_CODES[dialCountryCode] || '20'}
                 </Text>
               </TouchableOpacity>
               <TextInput value={loginPhone} onChangeText={setLoginPhone} placeholder={t.phonePh}
@@ -2831,7 +3037,8 @@ function App() {
           </View>
         </ScrollView>
         {alarmModal}
-        {countryPickerModal}
+        {dialCodePickerModal}
+        {manualAreaPickerModal}
       </SafeAreaView>
       </AppBackground>
     );
@@ -3349,25 +3556,17 @@ function App() {
           </TouchableOpacity>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
-          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
-            style={[styles.card, styles.listCard, { backgroundColor: card, flexDirection: rowDir }]}>
-            <Ionicons name="globe-outline" size={24} color={GOLD} />
-            <View style={{ flex: 1, marginHorizontal: 10 }}>
-              <Text style={{ color: fg, fontWeight: '800', fontSize: 15, textAlign: align }}>{t.country}</Text>
-              <Text style={{ color: muted, fontWeight: '600', fontSize: 13, textAlign: align, marginTop: 2 }}>{countryLabel}</Text>
-            </View>
-          </TouchableOpacity>
           <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
             <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
-              {t.prayerAlertsLabel} • {countryLabel}
+              {t.prayerAlertsLabel} • {placeLabel}
             </Text>
           </TouchableOpacity>
           {prayerOptionsSection(card, fg, muted)}
           <View style={[styles.card, { backgroundColor: card, padding: 14, marginTop: 10 }]}>
             <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 8 }}>
-              {t.todayPrayerTimes} • {countryLabel}
+              {t.todayPrayerTimes} • {placeLabel}
             </Text>
             {PRAYER_KEYS.map((key) => (
               <View key={key} style={{ flexDirection: rowDir, justifyContent: 'space-between', paddingVertical: 4 }}>
@@ -3502,7 +3701,8 @@ function App() {
       </Modal>
 
       {alarmModal}
-      {countryPickerModal}
+      {dialCodePickerModal}
+        {manualAreaPickerModal}
       {followUpModal}
       {contactPickerModal}
 
