@@ -144,43 +144,70 @@ function formatTime12(value, lang) {
   return `${h12}:${String(min).padStart(2, '0')} ${period}`;
 }
 
-// Adhan reminder: clear bell sound + heads-up notification naming the
-// prayer. Not full-screen (that screen is for appointments).
+// Prayer (adhan) reminder: a full-screen mosque alarm, like the
+// appointment alarm. It launches over the lock screen (fullScreenAction
+// + showWhenLocked/turnScreenOn in the manifest), rings the bell, and
+// names the prayer. The user can ask to be alerted a few minutes before
+// the prayer and can switch each of the five prayers on/off separately.
 const ADHAN_ID_PREFIX = 'brainbox-adhan-';
-async function scheduleAdhanNotification({ id, title, body, timestamp }) {
+const PRAYER_LEAD_OPTIONS = [0, 5, 10, 15, 30];
+const DEFAULT_PRAYER_SETTINGS = {
+  leadMinutes: 0,
+  enabled: { fajr: true, dhuhr: true, asr: true, maghrib: true, isha: true },
+};
+function normalizePrayerSettings(value) {
+  const raw = value && typeof value === 'object' ? value : {};
+  const lead = PRAYER_LEAD_OPTIONS.includes(Number(raw.leadMinutes))
+    ? Number(raw.leadMinutes) : 0;
+  const enabled = {};
+  for (const key of PRAYER_KEYS) {
+    enabled[key] = !raw.enabled || raw.enabled[key] !== false;
+  }
+  return { leadMinutes: lead, enabled };
+}
+async function scheduleAdhanNotification({ id, title, body, timestamp, prayerKey, prayerName, prayerTime, leadMinutes }) {
   const channelId = await ensureAlarmChannel();
   return createExactTrigger({
     id,
     title,
     body,
-    data: { type: 'adhan', title, body, time: String(timestamp) },
+    data: {
+      type: 'adhan', title, body, time: String(prayerTime),
+      prayerKey, prayerName, prayerTime: String(prayerTime),
+      leadMinutes: String(leadMinutes || 0),
+    },
     android: {
       channelId,
       importance: AndroidImportance.HIGH,
-      category: AndroidCategory.REMINDER,
+      category: AndroidCategory.ALARM,
       visibility: AndroidVisibility.PUBLIC,
       sound: 'alarm',
-      vibrationPattern: [300, 600, 300, 600],
-      autoCancel: true,
+      vibrationPattern: [300, 600, 300, 600, 300, 600],
+      ongoing: true,
+      autoCancel: false,
+      loopSound: true,
       showTimestamp: true,
       timestamp,
       pressAction: { id: 'default', launchActivity: 'default' },
+      fullScreenAction: { id: 'default', launchActivity: 'default' },
     },
     ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
   }, timestamp);
 }
 
-// (Re)schedule the five daily adhan alerts for today and tomorrow from
-// locally computed prayer times. Called on launch, on foreground, and
-// whenever the toggle or country changes. Old adhan triggers are cleared
+// (Re)schedule the daily adhan alarms for today and tomorrow from locally
+// computed prayer times, honoring the lead time and per-prayer switches.
+// Called on launch, on foreground, and whenever the toggle, country,
+// language, or prayer options change. Old adhan triggers are cleared
 // first so nothing duplicates.
-async function rescheduleAdhan({ enabled, countryCode, lang }) {
+async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
   try {
     const ids = await notifee.getTriggerNotificationIds();
     const old = (ids || []).filter((id) => String(id).startsWith(ADHAN_ID_PREFIX));
     if (old.length) await notifee.cancelTriggerNotifications(old).catch(() => {});
   } catch (e) {}
   if (!enabled) return;
+  const opts = normalizePrayerSettings(settings);
   const country = countryByCode(countryCode);
   const names = PRAYER_NAMES[lang === 'en' ? 'en' : 'ar'];
   const now = Date.now();
@@ -190,22 +217,36 @@ async function rescheduleAdhan({ enabled, countryCode, lang }) {
     const times = prayerTimesFor(country, day);
     const stamp = `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
     for (const key of PRAYER_KEYS) {
-      const at = times[key].getTime();
-      if (at <= now) continue;
+      if (!opts.enabled[key]) continue;
+      const prayerAt = times[key].getTime();
+      let fireAt = prayerAt - opts.leadMinutes * 60000;
+      // If the lead moment just passed but the prayer is still ahead
+      // (e.g. the user just picked a longer lead), alert right away
+      // instead of silently skipping this prayer.
+      if (fireAt <= now && prayerAt > now) fireAt = now + 5000;
+      if (fireAt <= now) continue;
       const name = names[key];
       const timeLabel = formatTime12(times[key], lang);
+      const lead = opts.leadMinutes;
       await scheduleAdhanNotification({
         id: `${ADHAN_ID_PREFIX}${stamp}-${key}`,
-        title: lang === 'en' ? `🕌 ${name} prayer time` : `🕌 حان وقت صلاة ${name}`,
-        body: lang === 'en'
-          ? `It is time for ${name} (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
-          : `حان الآن موعد أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`,
-        timestamp: at,
+        title: lang === 'en' ? `🕌 Adhan — ${name}` : `🕌 الأذان — ${name}`,
+        body: lead > 0
+          ? (lang === 'en'
+            ? `${name} adhan in ${lead} minutes (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
+            : `أذان ${name} بعد ${lead} دقيقة (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`)
+          : (lang === 'en'
+            ? `It is time for ${name} (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
+            : `حان الآن موعد أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`),
+        timestamp: fireAt,
+        prayerKey: key,
+        prayerName: name,
+        prayerTime: prayerAt,
+        leadMinutes: lead,
       }).catch(() => {});
     }
   }
 }
-
 
 // ---- Client follow-up, contacts matching, daily summary (2.1.6) ----
 // Contacts are read on-device only (expo-contacts) and never uploaded.
@@ -407,13 +448,18 @@ const PENDING_ALARM_KEY = 'brainbox-pending-alarm';
 notifee.onBackgroundEvent(async ({ type, detail }) => {
   try {
     const n = detail && detail.notification;
-    if (!n || !n.data || n.data.type !== 'alarm') return;
+    if (!n || !n.data || (n.data.type !== 'alarm' && n.data.type !== 'adhan')) return;
     if (type === EventType.DELIVERED || type === EventType.PRESS || type === EventType.ACTION_PRESS) {
       await AsyncStorage.setItem(PENDING_ALARM_KEY, JSON.stringify({
         id: n.id,
+        type: n.data.type,
         appointmentId: n.data.appointmentId || '',
         title: n.data.title || n.title || '',
         body: n.data.body || n.body || '',
+        prayerKey: n.data.prayerKey || '',
+        prayerName: n.data.prayerName || '',
+        prayerTime: Number(n.data.prayerTime) || Number(n.data.time) || Date.now(),
+        leadMinutes: Number(n.data.leadMinutes) || 0,
         time: Number(n.data.time) || Date.now(),
         savedAt: Date.now(),
       }));
@@ -493,6 +539,12 @@ function plainDoc(d) {
   return out;
 }
 const ADMIN_EMAIL = 't3lmdynk@gmail.com';
+// International dialing codes for the supported countries (phone sign-in).
+const DIAL_CODES = {
+  EG: '20', SA: '966', AE: '971', KW: '965', QA: '974', JO: '962',
+  MA: '212', DZ: '213', TN: '216', IQ: '964', SY: '963', LB: '961',
+  PS: '970', OM: '968', BH: '973', YE: '967', LY: '218', SD: '249',
+};
 const GOLD = '#F5B82E';
 const GOLD_DARK = '#D99B1E';
 
@@ -550,6 +602,14 @@ const STRINGS = {
     setupSub: 'اختار إعداداتك وابدأ على طول.',
     micPerm: 'الميكروفون', micPermDesc: 'لازم عشان تسجل مهامك ومواعيدك بصوتك.',
     prayerAlertsLabel: 'تنبيه أوقات الصلاة',
+    prayerLeadLabel: 'التنبيه قبل الصلاة بـ',
+    prayerLeadAtTime: 'في المعاد',
+    prayerLeadMinutes: (n) => `${n} دقيقة`,
+    prayerEachLabel: 'تنبيه كل صلاة',
+    adhanTitle: 'الأذان',
+    adhanNow: 'حان الآن موعد الأذان',
+    adhanInMinutes: (n) => `الأذان بعد ${n} دقيقة`,
+    closeAlarm: 'إغلاق',
     requiredPerms: 'أذونات أساسية للتشغيل',
     notifPerm: 'الإشعارات', notifPermDesc: 'عشان توصلك تنبيهات المواعيد.',
     exactPermDesc: 'عشان التذكير يطلع في معاده بالظبط.',
@@ -631,7 +691,7 @@ const STRINGS = {
       ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
       ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
       ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
-      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. رقم تليفونك مطلوب عند أول إعداد، وبنحفظه عشان نبعت لك ملخص اليوم وعروض BrainBox على واتساب، وتقدر تغيّره أي وقت من حسابك. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. لو فعّلت مزامنة جهات الاتصال، الأسماء والأرقام بتتقرأ على جهازك ومن حساب جوجل بتاعك بإذنك عشان زرار الاتصال والواتساب، وأي عميل جديد أو تعديل تحفظه بيرجع يتزامن على حساب جوجل بتاعك، ومفيش حاجة بتترفع على سيرفرنا. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. الاسم ورقم التليفون إجباري عند التسجيل وبيتحفظوا في حسابك عشان نبعت لك ملخص اليوم وعروض BrainBox على واتساب. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. لو فعّلت مزامنة جهات الاتصال، الأسماء والأرقام بتتقرأ على جهازك ومن حساب جوجل بتاعك بإذنك عشان زرار الاتصال والواتساب، وأي عميل جديد أو تعديل تحفظه بيرجع يتزامن على حساب جوجل بتاعك، ومفيش حاجة بتترفع على سيرفرنا. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
       ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
       ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
     ],
@@ -646,17 +706,22 @@ const STRINGS = {
     openAppSettings: 'فتح إعدادات التطبيق',
     offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
     offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
-    country: 'الدولة (لمواقيت الصلاة) *',
+    country: 'الدولة (لمواقيت الصلاة)',
     countryAuto: 'اتحددت تلقائيًا من جهازك، وتقدر تغيرها من الإعدادات.',
     todayPrayerTimes: 'مواقيت الصلاة النهاردة',
     phone: 'رقم التليفون *',
     phonePh: '01xxxxxxxxx',
-    phoneDesc: 'رقمك هيوصل عليه ملخص اليوم وعروض BrainBox على واتساب، وتقدر تغيّره أي وقت من حسابك.',
-    phoneRequired: 'رقم التليفون والدولة شرط أساسي عشان تبدأ، ومش هتقدر تتخطاهم.',
-    phoneMissing: 'لازم تدخل رقم تليفون صحيح وتختار الدولة عشان تبدأ.',
+    phoneDesc: 'هيوصل على الرقم ده ملخص اليوم وعروض BrainBox على واتساب، وتقدر تغيّره من حسابك.',
     phoneSaved: 'اتحفظ رقمك، شكرًا!',
     phoneInvalid: 'اكتب رقم تليفون صحيح (أرقام بس، وممكن تبدأ بـ +).',
     savePhone: 'حفظ الرقم',
+    fullName: 'الاسم *',
+    fullNamePh: 'اكتب اسمك',
+    namePhoneRequired: 'الاسم ورقم التليفون إجباري عشان تكمل الدخول، وهيتحفظوا في حسابك عشان ملخص اليوم وعروض BrainBox على واتساب.',
+    namePhoneMissing: 'اكتب اسمك ورقم تليفون صحيح الأول عشان تكمل.',
+    completeProfileTitle: 'كمّل بياناتك',
+    completeProfileDesc: 'الاسم ورقم التليفون إجباري عشان تستخدم BrainBox، وهيتحفظوا في حسابك.',
+    saveAndContinue: 'حفظ ومتابعة',
     followUp: 'متابعة', followUpTitle: 'متابعة العميل',
     followUpFor: (name) => `تعمل متابعة لـ«${name}» إمتى؟`,
     followUpTomorrow: 'بكرة', followUpWeek: 'بعد أسبوع', followUpCustom: 'تاريخ تاني',
@@ -666,9 +731,7 @@ const STRINGS = {
     followUpBadDate: 'اكتب تاريخ صحيح زي 10/1.',
     callBtn: 'اتصال', whatsappBtn: 'واتساب',
     chooseContact: 'اختار العميل',
-    contactsTitle: 'مزامنة جهات الاتصال (اختياري)',
-    contactsInfo: 'المزامنة اختيارية، وهدفها إنك لو عملت مهمة أو موعد باسم عميل تقدر تتصل بيه أو تبعت له واتساب مباشرة من التطبيق. تقدر تزامن أرقام الجهاز و/أو جهات اتصال حساب جوجل (الجيميل) زي Truecaller، وأي عميل جديد أو تعديل تحفظه من التطبيق يرجع يتزامن على حساب جوجل بتاعك بإذنك. الأسماء والأرقام بتفضل على جهازك وحساب جوجل بتاعك ومش بتترفع على سيرفرنا.',
-    contactsDesc: 'زامن أرقام الجهاز وحساب جوجل عشان لو المهمة أو الموعد باسم عميل تقدر تكلمه أو تبعت له واتساب مباشرة من التطبيق، واحفظ عملاء جدد أو عدّل أرقامهم فترجع تتزامن على حساب جوجل. مفيش حاجة بتترفع على سيرفرنا.',
+    contactsTitle: 'مزامنة أرقام الهاتف',
     contactsEnable: 'تفعيل مزامنة جهات الاتصال',
     contactsRefresh: 'تحديث جهات الاتصال',
     contactsOn: (n) => `المزامنة شغالة • ${n} جهة اتصال على الجهاز`,
@@ -691,8 +754,7 @@ const STRINGS = {
     saveContactFailed: 'الحفظ على جوجل ما كملش، حاول تاني.',
     dailySummary: 'ملخص اليوم',
     dailySummaryDesc: 'إشعار كل يوم 8 الصبح بمواعيد ومهام اليوم.',
-    backupTitle: 'نسخة احتياطية (إيميل / Google Drive)',
-    backupDesc: 'هنجهز لك نسخة من مهامك ومواعيدك: تبعتها لنفسك على الإيميل، أو تحفظها ملف على Google Drive بتاعك بإذنك.',
+    backupTitle: 'حفظ نسخة احتياطية على Google Drive',
     backupBtn: 'ابعت نسخة احتياطية على إيميلي',
     backupNoEmail: 'مفيش إيميل مسجل للحساب ده.',
     backupFailed: 'مش قادرين نفتح تطبيق الإيميل على جهازك.',
@@ -716,6 +778,14 @@ const STRINGS = {
     setupSub: 'Choose your options and get started.',
     micPerm: 'Microphone', micPermDesc: 'Required to record your tasks and appointments by voice.',
     prayerAlertsLabel: 'Prayer time alerts',
+    prayerLeadLabel: 'Alert before the prayer by',
+    prayerLeadAtTime: 'On time',
+    prayerLeadMinutes: (n) => `${n} min`,
+    prayerEachLabel: 'Alert for each prayer',
+    adhanTitle: 'Adhan',
+    adhanNow: 'It is time for the adhan',
+    adhanInMinutes: (n) => `Adhan in ${n} minutes`,
+    closeAlarm: 'Close',
     requiredPerms: 'Essential permissions',
     notifPerm: 'Notifications', notifPermDesc: 'So appointment reminders can reach you.',
     exactPermDesc: 'So reminders fire exactly on time.',
@@ -797,7 +867,7 @@ const STRINGS = {
       ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
       ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
       ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
-      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Your phone number is required at first setup; we store it to send your daily summary and BrainBox offers on WhatsApp, and you can change it any time from your account. Your country is detected on your device to calculate prayer times locally. If you enable contacts sync, names and numbers are read on your device and from your Google account with your permission for the call/WhatsApp buttons, and any new or edited client you save syncs back to your Google account; nothing is uploaded to our server. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Your name and phone number are required at sign-up and saved to your account so we can send your daily summary and BrainBox offers on WhatsApp. Your country is detected on your device to calculate prayer times locally. If you enable contacts sync, names and numbers are read on your device and from your Google account with your permission for the call/WhatsApp buttons, and any new or edited client you save syncs back to your Google account; nothing is uploaded to our server. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
       ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
       ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
     ],
@@ -812,17 +882,22 @@ const STRINGS = {
     openAppSettings: 'Open app settings',
     offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
     offlineSaved: 'Saved on your device; it will sync when you reconnect.',
-    country: 'Country (for prayer times) *',
+    country: 'Country (for prayer times)',
     countryAuto: 'Detected automatically from your device; change it in Settings.',
     todayPrayerTimes: "Today's prayer times",
     phone: 'Phone number *',
-    phonePh: '+1xxxxxxxxxx',
-    phoneDesc: 'Your daily summary and BrainBox offers will reach this number on WhatsApp. You can change it any time from your account.',
-    phoneRequired: 'Your phone number and country are required to start and cannot be skipped.',
-    phoneMissing: 'Enter a valid phone number and choose your country to start.',
+    phonePh: '01xxxxxxxxx',
+    phoneDesc: 'Your daily summary and BrainBox offers will reach this number on WhatsApp. You can change it from your account.',
     phoneSaved: 'Your number was saved, thank you!',
     phoneInvalid: 'Enter a valid phone number (digits only, may start with +).',
     savePhone: 'Save number',
+    fullName: 'Name *',
+    fullNamePh: 'Enter your name',
+    namePhoneRequired: 'Your name and phone number are required to sign in; they are saved to your account for your daily summary and BrainBox offers on WhatsApp.',
+    namePhoneMissing: 'Enter your name and a valid phone number first to continue.',
+    completeProfileTitle: 'Complete your details',
+    completeProfileDesc: 'Your name and phone number are required to use BrainBox and are saved to your account.',
+    saveAndContinue: 'Save and continue',
     followUp: 'Follow-up', followUpTitle: 'Client follow-up',
     followUpFor: (name) => `When should we follow up with "${name}"?`,
     followUpTomorrow: 'Tomorrow', followUpWeek: 'In a week', followUpCustom: 'Another date',
@@ -832,9 +907,7 @@ const STRINGS = {
     followUpBadDate: 'Enter a valid date like 10/1.',
     callBtn: 'Call', whatsappBtn: 'WhatsApp',
     chooseContact: 'Choose the client',
-    contactsTitle: 'Contacts sync (optional)',
-    contactsInfo: 'Sync is optional. It lets you call or WhatsApp a client directly from a task or appointment named after them. You can sync device contacts and/or your Google (Gmail) account contacts, and any new or edited client you save in the app syncs back to your Google account with your permission. Names and numbers stay on your device and your Google account and are never uploaded to our server.',
-    contactsDesc: 'Sync device and Google account contacts so a task or appointment named after a client can call or WhatsApp them directly, and save new clients or edit numbers so they sync back to Google. Nothing is uploaded to our server.',
+    contactsTitle: 'Phone contacts sync',
     contactsEnable: 'Enable contacts sync',
     contactsRefresh: 'Refresh contacts',
     contactsOn: (n) => `Sync is on • ${n} contacts on this device`,
@@ -857,8 +930,7 @@ const STRINGS = {
     saveContactFailed: 'Saving to Google did not finish, try again.',
     dailySummary: 'Daily summary',
     dailySummaryDesc: "A notification every day at 8 AM with today's appointments and tasks.",
-    backupTitle: 'Backup (Email / Google Drive)',
-    backupDesc: 'We prepare a copy of your tasks and appointments: send it to yourself by email, or save it as a file on your Google Drive with your permission.',
+    backupTitle: 'Save a backup to Google Drive',
     backupBtn: 'Send a backup to my email',
     backupNoEmail: 'No email is registered for this account.',
     backupFailed: 'We could not open an email app on your device.',
@@ -885,7 +957,12 @@ function App() {
   const [showPassword, setShowPassword] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
   const [authError, setAuthError] = useState('');
-
+  // Name + phone are mandatory on the sign-in page, before Google/email
+  // sign-in completes; they are saved to the account profile.
+  const [loginName, setLoginName] = useState('');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [profileName, setProfileName] = useState('');
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const [isDark, setIsDark] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [showDrawer, setShowDrawer] = useState(false);
@@ -915,13 +992,18 @@ function App() {
       .catch(() => setSetupDone(false));
     AsyncStorage.getItem('brainbox-theme').then((v) => { if (v) setIsDark(v === 'dark'); }).catch(() => {});
     AsyncStorage.getItem('brainbox-prayer-alerts').then((v) => { if (v) setPrayerAlerts(v === '1'); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-prayer-settings').then((v) => {
+      if (v) { try { setPrayerSettings(normalizePrayerSettings(JSON.parse(v))); } catch (e) {} }
+    }).catch(() => {});
     AsyncStorage.getItem('brainbox-country').then((v) => {
       setCountryCode(v && COUNTRIES.some((c) => c.code === v) ? v : detectCountryCode());
     }).catch(() => setCountryCode(detectCountryCode()));
-    AsyncStorage.getItem('brainbox-phone').then((v) => { if (v) setPhoneInput(v); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-phone').then((v) => { if (v) { setPhoneInput(v); setLoginPhone(v); } }).catch(() => {});
+    AsyncStorage.getItem('brainbox-name').then((v) => { if (v) setLoginName(v); }).catch(() => {});
     AsyncStorage.getItem('brainbox-daily-summary').then((v) => { if (v) setDailySummary(v === '1'); }).catch(() => {});
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
+  const [prayerSettings, setPrayerSettings] = useState(DEFAULT_PRAYER_SETTINGS);
   const [countryCode, setCountryCode] = useState(() => detectCountryCode());
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [phone, setPhone] = useState(''); // saved in Firestore profile
@@ -937,8 +1019,12 @@ function App() {
   const [googleContactsNotice, setGoogleContactsNotice] = useState('');
   const [newContactName, setNewContactName] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
+  const [contactsSync, setContactsSync] = useState(false);
+  const [driveBackup, setDriveBackup] = useState(false);
   const [driveBackupBusy, setDriveBackupBusy] = useState(false);
   const [driveBackupNotice, setDriveBackupNotice] = useState('');
+  const driveBackupRef = useRef(false);
+  const driveBackupSigRef = useRef('');
   const allContacts = mergeContacts(contactsList, googleContactsList);
   const [contactPicker, setContactPicker] = useState(null); // {matches, action}
   const [followUpFor, setFollowUpFor] = useState(null); // {title}
@@ -1041,18 +1127,24 @@ function App() {
   // skips the welcome splash.
   useEffect(() => {
     const showAlarm = (alarm) => {
-      if (!alarm || !alarm.title) return;
+      if (!alarm || (!alarm.title && !alarm.prayerName)) return;
       setShowWelcome(false);
       setShowSnoozeOptions(false);
       setActiveAlarm(alarm);
     };
     const showFrom = (notification) => {
-      if (!notification || !notification.data || notification.data.type !== 'alarm') return;
+      if (!notification || !notification.data
+        || (notification.data.type !== 'alarm' && notification.data.type !== 'adhan')) return;
       showAlarm({
         id: notification.id,
+        type: notification.data.type,
         appointmentId: notification.data.appointmentId || '',
         title: notification.data.title || notification.title || '',
         body: notification.data.body || notification.body || '',
+        prayerKey: notification.data.prayerKey || '',
+        prayerName: notification.data.prayerName || '',
+        prayerTime: Number(notification.data.prayerTime) || Number(notification.data.time) || Date.now(),
+        leadMinutes: Number(notification.data.leadMinutes) || 0,
         time: Number(notification.data.time) || Date.now(),
       });
     };
@@ -1073,13 +1165,13 @@ function App() {
         const displayed = await notifee.getDisplayedNotifications();
         const alarms = (displayed || [])
           .map((d) => d.notification)
-          .filter((n) => n && n.data && n.data.type === 'alarm')
+          .filter((n) => n && n.data && (n.data.type === 'alarm' || n.data.type === 'adhan'))
           .sort((a, b) => (Number(b.data.time) || 0) - (Number(a.data.time) || 0));
         if (alarms.length) showFrom(alarms[0]);
       } catch (e) {}
     };
     notifee.getInitialNotification().then((initial) => {
-      if (initial && initial.notification && initial.notification.data && initial.notification.data.type === 'alarm') {
+      if (initial && initial.notification && initial.notification.data && (initial.notification.data.type === 'alarm' || initial.notification.data.type === 'adhan')) {
         showFrom(initial.notification);
       } else {
         checkPending();
@@ -1144,6 +1236,7 @@ function App() {
 
   // تأكيد: close the alarm and mark the appointment confirmed.
   const confirmAlarm = async () => {
+    if (activeAlarm && activeAlarm.type === 'adhan') { await closeAlarm(); return; }
     const confirmedTitle = activeAlarm ? activeAlarm.title : '';
     if (activeAlarm && activeAlarm.appointmentId) {
       await updateDoc(doc(db, 'appointments', activeAlarm.appointmentId), {
@@ -1181,6 +1274,11 @@ function App() {
     setPrayerAlerts(on);
     AsyncStorage.setItem('brainbox-prayer-alerts', on ? '1' : '0').catch(() => {});
   };
+  const changePrayerSettings = (next) => {
+    const normalized = normalizePrayerSettings(next);
+    setPrayerSettings(normalized);
+    AsyncStorage.setItem('brainbox-prayer-settings', JSON.stringify(normalized)).catch(() => {});
+  };
   const changeCountry = (code) => {
     setCountryCode(code);
     setShowCountryPicker(false);
@@ -1190,14 +1288,14 @@ function App() {
   // launch, whenever the toggle/country/language changes, and on every
   // return to foreground (so a new day is always covered).
   useEffect(() => {
-    rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language }).catch(() => {});
+    rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language, settings: prayerSettings }).catch(() => {});
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language }).catch(() => {});
+        rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language, settings: prayerSettings }).catch(() => {});
       }
     });
     return () => sub.remove();
-  }, [prayerAlerts, countryCode, language]);
+  }, [prayerAlerts, countryCode, language, prayerSettings]);
 
 
   const changeDailySummary = (on) => {
@@ -1239,8 +1337,6 @@ function App() {
       setContactsNotice('');
     } catch (e) {}
   };
-  // If permission was already granted, load silently on launch (no prompt).
-  useEffect(() => { loadContacts(false); }, []);
 
 
   // ---- Google Contacts sync (optional; never blocks entry) ----
@@ -1309,18 +1405,22 @@ function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cached, enabled] = await Promise.all([
+        const [cached, enabled, sync] = await Promise.all([
           AsyncStorage.getItem(GOOGLE_CONTACTS_CACHE_KEY),
           AsyncStorage.getItem(GOOGLE_CONTACTS_ENABLED_KEY),
+          AsyncStorage.getItem('brainbox-contacts-sync'),
         ]);
+        // Legacy Google-sync users migrate to the unified toggle.
+        const on = sync === '1' || (sync === null && enabled === '1');
+        if (!on) return;
+        setContactsSync(true);
+        loadContacts(false);
         if (cached) {
           const rows = JSON.parse(cached);
           if (Array.isArray(rows)) setGoogleContactsList(rows);
         }
-        if (enabled === '1') {
-          setGoogleContactsOn(true);
-          syncGoogleContacts(false);
-        }
+        setGoogleContactsOn(true);
+        syncGoogleContacts(false);
       } catch (e) {}
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1446,23 +1546,35 @@ function App() {
   };
 
 
-  // Google (Gmail) contacts sync + save/edit client back to Google.
-  // Shown in first setup and Settings, inside the contacts card.
-  const googleContactsSection = () => (
-    <View style={{ marginTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(245,184,46,0.25)', paddingTop: 12 }}>
-      <Text style={{ color: googleContactsOn ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align }}>
-        {googleContactsOn ? t.googleContactsOn(googleContactsList.length) : t.googleContactsOff}
+  // One simple toggle, like prayer alerts: turning it on loads device
+  // contacts and links Google contacts automatically; no explanation UI.
+  const toggleContactsSync = (next) => {
+    setContactsSync(next);
+    AsyncStorage.setItem('brainbox-contacts-sync', next ? '1' : '0').catch(() => {});
+    if (next) {
+      loadContacts(true);
+      syncGoogleContacts(true);
+    } else {
+      setContactsList([]);
+      setGoogleContactsList([]);
+      setGoogleContactsOn(false);
+      AsyncStorage.multiRemove([GOOGLE_CONTACTS_ENABLED_KEY, GOOGLE_CONTACTS_CACHE_KEY]).catch(() => {});
+    }
+  };
+  const contactsSyncRow = (bg, fgColor) => (
+    <TouchableOpacity onPress={() => toggleContactsSync(!contactsSync)}
+      style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
+      <Ionicons name={contactsSync ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+      <Text style={{ color: fgColor, fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
+        {t.contactsTitle}{contactsSync && allContacts.length ? ` • ${allContacts.length}` : ''}
       </Text>
-      <TouchableOpacity
-        onPress={() => syncGoogleContacts(true)}
-        disabled={googleContactsBusy}
-        style={[styles.goldBtn, { marginTop: 10, paddingVertical: 10, opacity: googleContactsBusy ? 0.6 : 1 }]}
-      >
-        <Text style={styles.goldBtnText}>
-          {googleContactsOn ? t.googleContactsRefresh : t.googleContactsEnable}
-        </Text>
-      </TouchableOpacity>
-      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginTop: 16, marginBottom: 8 }}>
+    </TouchableOpacity>
+  );
+
+  // Save/edit client back to Google (Settings only, when sync is on).
+  const googleContactsSection = () => (
+    <View style={{ marginTop: 4, paddingHorizontal: 4 }}>
+      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginTop: 8, marginBottom: 8 }}>
         {t.saveContactTitle}
       </Text>
       <TextInput
@@ -1586,13 +1698,43 @@ function App() {
     setActiveTab('appointments');
   };
 
-  // Phone number (required at first setup) for the WhatsApp daily summary and offers. Stored locally first (the
-  // setup screen runs before sign-in), then saved to the Firestore
-  // profile as soon as the user is signed in; editable in Account.
+  // The verified sign-in number is the account phone (WhatsApp daily
+  // summary/offers). Legacy email/Google users can still save a number
+  // manually in Account.
   const normalizePhone = (v) => String(v || '').replace(/[\s\-()]/g, '');
   const validPhone = (v) => v === '' || /^\+?[0-9]{7,15}$/.test(v);
-  // First setup: phone + country are mandatory and cannot be skipped.
-  const requiredPhoneValid = (v) => /^\+?[0-9]{7,15}$/.test(normalizePhone(v));
+  // Local number -> E.164 using the selected country's dialing code.
+  const toE164 = (v) => {
+    let n = normalizePhone(v);
+    if (n.startsWith('00')) n = `+${n.slice(2)}`;
+    if (n.startsWith('+')) return /^\+[0-9]{7,15}$/.test(n) ? n : '';
+    n = n.replace(/^0+/, '');
+    const dial = DIAL_CODES[countryCode] || '20';
+    const full = `+${dial}${n}`;
+    return /^[0-9]{6,14}$/.test(n) && /^\+[0-9]{7,15}$/.test(full) ? full : '';
+  };
+  const loginNameValid = loginName.trim().length >= 2;
+  const loginPhoneE164 = toE164(loginPhone);
+  const namePhoneValid = loginNameValid && !!loginPhoneE164;
+  // Called before Google/email sign-in: stash name+phone locally so the
+  // profile sync below saves them to the account right after sign-in.
+  const stashNamePhone = () => {
+    AsyncStorage.setItem('brainbox-name', loginName.trim()).catch(() => {});
+    AsyncStorage.setItem('brainbox-phone', loginPhoneE164).catch(() => {});
+    setPhoneInput(loginPhoneE164);
+  };
+  // Mandatory completion for accounts missing name/phone (e.g. created
+  // before this rule): save both to the profile, then enter the app.
+  const saveNamePhone = async () => {
+    if (!namePhoneValid || !user) { setPhoneNotice(t.namePhoneMissing); return; }
+    const name = loginName.trim();
+    stashNamePhone();
+    setProfileName(name);
+    setPhone(loginPhoneE164);
+    setPhoneNotice('');
+    await setDoc(doc(db, 'users', user.uid),
+      { displayName: name, phone: loginPhoneE164 }, { merge: true }).catch(() => {});
+  };
   const savePhone = async () => {
     const value = normalizePhone(phoneInput);
     if (!validPhone(value)) { setPhoneNotice(t.phoneInvalid); return; }
@@ -1605,84 +1747,67 @@ function App() {
     setPhoneNotice(t.phoneSaved);
   };
 
-  // Email backup without a server: compose a plain-text copy of the
-  // user's tasks + appointments and open the mail app (mailto) addressed
-  // to their registered email; they press send themselves. Limit: the
-  // backup is text in the email body (no attachment/restore yet).
-  const sendEmailBackup = async () => {
-    const to = user && user.email;
-    if (!to) { Alert.alert(t.backupTitle, t.backupNoEmail); return; }
-    const stamp = new Date().toLocaleString(isRTL ? 'ar-EG' : 'en-GB');
-    const apptLines = [...appointments]
+  // Google Drive backup: one simple toggle. Turning it on links the
+  // user's own Drive (consent once) and saves immediately; after that it
+  // re-saves automatically whenever tasks/appointments change, updating
+  // the same BrainBox-backup.json file. No explanation UI, no extra steps.
+  const driveBackupPayload = () => ({
+    app: 'BrainBox',
+    appointments: [...appointments]
       .map((ap) => ({ ap, when: appointmentDate(ap) }))
       .sort((a, b) => a.when - b.when)
-      .map(({ ap, when }) => `- ${ap.title} | ${when.toLocaleDateString(isRTL ? 'ar-EG' : 'en-GB')} ${formatTime12(when, language)}${ap.confirmed ? ' ✓' : ''}`);
-    const taskLines = tasks.map((tk) => `- [${tk.completed ? 'x' : ' '}] ${tk.title}`);
-    const body = [
-      `BrainBox backup - ${stamp}`,
-      '',
-      `${t.appointments} (${appointments.length}):`,
-      ...(apptLines.length ? apptLines : ['-']),
-      '',
-      `${t.tasks} (${tasks.length}):`,
-      ...(taskLines.length ? taskLines : ['-']),
-    ].join('\n');
-    const url = `mailto:${to}?subject=${encodeURIComponent(`BrainBox backup ${stamp}`)}&body=${encodeURIComponent(body)}`;
-    try { await Linking.openURL(url); } catch (e) { Alert.alert(t.backupTitle, t.backupFailed); }
-  };
-
-
-  // Google Drive backup: upload a JSON file of tasks + appointments to
-  // the user's own Drive (drive.file scope: app can only see files it
-  // created). Nothing goes to our server.
-  const saveDriveBackup = async () => {
-    if (driveBackupBusy) return;
-    if (!isOnlineRef.current) { setDriveBackupNotice(t.offlineNeedNet); return; }
+      .map(({ ap, when }) => ({
+        title: ap.title,
+        dateTime: when.toISOString(),
+        time12: formatTime12(when, language),
+        confirmed: Boolean(ap.confirmed),
+      })),
+    tasks: tasks.map((tk) => ({ title: tk.title, completed: Boolean(tk.completed) })),
+  });
+  const saveDriveBackup = async (interactive) => {
+    if (driveBackupBusy || !isOnlineRef.current) return false;
+    const payload = driveBackupPayload();
+    const sig = JSON.stringify(payload);
+    if (!interactive && sig === driveBackupSigRef.current) return true;
     setDriveBackupBusy(true);
-    setDriveBackupNotice(t.driveBackupBusy);
     try {
-      const token = await googleAccessToken(true, [GOOGLE_DRIVE_FILE_SCOPE]);
-      const now = new Date();
-      const pad = (n) => String(n).padStart(2, '0');
-      const fileName = `BrainBox-backup-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
-      const payload = {
-        app: 'BrainBox',
-        exportedAt: now.toISOString(),
-        appointments: [...appointments]
-          .map((ap) => ({ ap, when: appointmentDate(ap) }))
-          .sort((a, b) => a.when - b.when)
-          .map(({ ap, when }) => ({
-            title: ap.title,
-            dateTime: when.toISOString(),
-            time12: formatTime12(when, language),
-            confirmed: Boolean(ap.confirmed),
-          })),
-        tasks: tasks.map((tk) => ({ title: tk.title, completed: Boolean(tk.completed) })),
-      };
-      const boundary = 'brainbox-backup-boundary';
-      const body = [
-        `--${boundary}`,
-        'Content-Type: application/json; charset=UTF-8',
-        '',
-        JSON.stringify({ name: fileName, mimeType: 'application/json' }),
-        `--${boundary}`,
-        'Content-Type: application/json; charset=UTF-8',
-        '',
-        JSON.stringify(payload, null, 2),
-        `--${boundary}--`,
-        '',
-      ].join('\r\n');
-      const res = await fetch(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-          },
-          body,
+      const token = await googleAccessToken(interactive, [GOOGLE_DRIVE_FILE_SCOPE]);
+      const content = JSON.stringify({ ...payload, exportedAt: new Date().toISOString() }, null, 2);
+      const fileId = await AsyncStorage.getItem('brainbox-drive-backup-file').catch(() => null);
+      let res;
+      if (fileId) {
+        res = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=id,name`,
+          { method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: content }
+        );
+        if (res.status === 404) {
+          await AsyncStorage.removeItem('brainbox-drive-backup-file').catch(() => {});
+          res = null;
         }
-      );
+      }
+      if (!res) {
+        const boundary = 'brainbox-backup-boundary';
+        const body = [
+          `--${boundary}`,
+          'Content-Type: application/json; charset=UTF-8',
+          '',
+          JSON.stringify({ name: 'BrainBox-backup.json', mimeType: 'application/json' }),
+          `--${boundary}`,
+          'Content-Type: application/json; charset=UTF-8',
+          '',
+          content,
+          `--${boundary}--`,
+          '',
+        ].join('\r\n');
+        res = await fetch(
+          'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+            body,
+          }
+        );
+      }
       let resBody = null;
       try { resBody = await res.json(); } catch (e) {}
       if (!res.ok) {
@@ -1691,17 +1816,61 @@ function App() {
         err.body = resBody;
         throw err;
       }
-      setDriveBackupNotice(t.driveBackupDone((resBody && resBody.name) || fileName));
+      if (resBody && resBody.id) {
+        await AsyncStorage.setItem('brainbox-drive-backup-file', resBody.id).catch(() => {});
+      }
+      driveBackupSigRef.current = sig;
+      await AsyncStorage.setItem('brainbox-drive-backup-sig', sig).catch(() => {});
+      setDriveBackupNotice(t.driveBackupDone((resBody && resBody.name) || 'BrainBox-backup.json'));
+      return true;
     } catch (e) {
-      const msg = JSON.stringify((e && e.body) || '');
-      if (e && e.code === statusCodes.SIGN_IN_CANCELLED) setDriveBackupNotice('');
-      else if (e && e.status === 403 && /SERVICE_DISABLED|has not been used|disabled/i.test(msg)) {
-        setDriveBackupNotice(t.driveBackupApiOff);
-      } else setDriveBackupNotice(t.driveBackupFailed);
+      if (interactive) {
+        const msg = JSON.stringify((e && e.body) || '');
+        if (e && e.code === statusCodes.SIGN_IN_CANCELLED) setDriveBackupNotice('');
+        else if (e && e.status === 403 && /SERVICE_DISABLED|has not been used|disabled/i.test(msg)) {
+          setDriveBackupNotice(t.driveBackupApiOff);
+        } else setDriveBackupNotice(t.driveBackupFailed);
+      }
+      return false;
     } finally {
       setDriveBackupBusy(false);
     }
   };
+  const toggleDriveBackup = async (next) => {
+    setDriveBackup(next);
+    driveBackupRef.current = next;
+    AsyncStorage.setItem('brainbox-drive-backup', next ? '1' : '0').catch(() => {});
+    if (next) {
+      const ok = await saveDriveBackup(true);
+      if (!ok) {
+        setDriveBackup(false);
+        driveBackupRef.current = false;
+        AsyncStorage.setItem('brainbox-drive-backup', '0').catch(() => {});
+      }
+    } else {
+      setDriveBackupNotice('');
+    }
+  };
+  // Restore the toggle on launch; when on, back up automatically (silent)
+  // whenever the data changes.
+  useEffect(() => {
+    (async () => {
+      try {
+        const [on, sig] = await Promise.all([
+          AsyncStorage.getItem('brainbox-drive-backup'),
+          AsyncStorage.getItem('brainbox-drive-backup-sig'),
+        ]);
+        if (sig) driveBackupSigRef.current = sig;
+        if (on === '1') { setDriveBackup(true); driveBackupRef.current = true; }
+      } catch (e) {}
+    })();
+  }, []);
+  useEffect(() => {
+    if (!user || !driveBackup) return undefined;
+    const timer = setTimeout(() => { saveDriveBackup(false); }, 4000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, driveBackup, appointments, tasks]);
 
   // Essential-permission status for the first-run setup (background +
   // full-screen reminders are a basic requirement, not an option).
@@ -1758,14 +1927,8 @@ function App() {
     await refreshPermStatus();
   };
   const finishSetup = async () => {
-    const setupPhone = normalizePhone(phoneInput);
-    if (!requiredPhoneValid(setupPhone) || !COUNTRIES.some((c) => c.code === countryCode)) {
-      setPhoneNotice(t.phoneMissing);
-      return;
-    }
-    setPhoneInput(setupPhone);
-    setPhoneNotice('');
-    AsyncStorage.setItem('brainbox-phone', setupPhone).catch(() => {});
+    // No phone field here: the number is captured by phone sign-in and
+    // linked to the account automatically. Country stays for prayer times.
     AsyncStorage.setItem('brainbox-country', countryCode).catch(() => {});
     await AsyncStorage.setItem('brainbox-setup-v2', new Date().toISOString()).catch(() => {});
     setSetupDone(true);
@@ -1827,6 +1990,7 @@ function App() {
         if (typeof cProfile.voiceCredits === 'number') setCredits(cProfile.voiceCredits);
         if (typeof cProfile.notificationsEnabled === 'boolean') setNotifsEnabled(cProfile.notificationsEnabled);
         if (typeof cProfile.phone === 'string' && cProfile.phone) { setPhone(cProfile.phone); setPhoneInput(cProfile.phone); }
+        if (typeof cProfile.displayName === 'string' && cProfile.displayName) setProfileName(cProfile.displayName);
         setIsAdmin(owner || cProfile.role === 'admin');
         setVipUntil(cProfile.vipUntil || null);
         setIsVip(owner || Boolean(cProfile.isUnlimitedVip) || (cProfile.vipUntil && cProfile.vipUntil > Date.now()));
@@ -1850,38 +2014,58 @@ function App() {
           setPhone(d.phone);
           if (d.phone) setPhoneInput(d.phone);
         }
-        // Phone left during first setup (before sign-in): save it to the
-        // profile once, if the profile has none yet.
-        if (!d.phone) {
-          AsyncStorage.getItem('brainbox-phone').then((pending) => {
-            const value = String(pending || '').replace(/[\s\-()]/g, '');
-            if (/^\+?[0-9]{7,15}$/.test(value)) {
-              setDoc(uRef, { phone: value }, { merge: true }).catch(() => {});
-            }
-          }).catch(() => {});
-        }
+        if (typeof d.displayName === 'string') setProfileName(d.displayName);
+        // Name + phone entered on the sign-in page: save them to the
+        // account profile if they differ from what is stored.
+        Promise.all([
+          AsyncStorage.getItem('brainbox-name'),
+          AsyncStorage.getItem('brainbox-phone'),
+        ]).then(([pendingName, pendingPhone]) => {
+          const name = String(pendingName || '').trim();
+          const number = String(pendingPhone || '').replace(/[\s\-()]/g, '');
+          const patch = {};
+          if (name.length >= 2 && name !== d.displayName) patch.displayName = name;
+          if (/^\+?[0-9]{7,15}$/.test(number) && number !== d.phone) patch.phone = number;
+          if (Object.keys(patch).length) {
+            if (patch.displayName) setProfileName(patch.displayName);
+            if (patch.phone) { setPhone(patch.phone); setPhoneInput(patch.phone); }
+            setDoc(uRef, patch, { merge: true }).catch(() => {});
+          }
+          setProfileLoaded(true);
+        }).catch(() => setProfileLoaded(true));
         cacheSave(user.uid, 'profile', {
           role: d.role || 'user', isUnlimitedVip: Boolean(d.isUnlimitedVip),
           voiceCredits: d.voiceCredits, notificationsEnabled: d.notificationsEnabled,
-          vipUntil: until, phone: d.phone || '',
+          vipUntil: until, phone: d.phone || '', displayName: d.displayName || '',
         });
       } else {
         setIsAdmin(owner);
         setIsVip(owner);
-        AsyncStorage.getItem('brainbox-phone').then((pending) => {
-          const value = String(pending || '').replace(/[\s\-()]/g, '');
+        Promise.all([
+          AsyncStorage.getItem('brainbox-name'),
+          AsyncStorage.getItem('brainbox-phone'),
+        ]).then(([pendingName, pendingPhone]) => {
+          const name = String(pendingName || '').trim();
+          const number = String(pendingPhone || '').replace(/[\s\-()]/g, '');
+          const displayName = name.length >= 2 ? name
+            : (user.displayName || user.email?.split('@')[0] || 'User');
+          const phoneValue = /^\+?[0-9]{7,15}$/.test(number) ? number : '';
+          setProfileName(displayName);
+          setPhone(phoneValue);
+          if (phoneValue) setPhoneInput(phoneValue);
           setDoc(uRef, {
             email: user.email || '',
-            displayName: user.displayName || user.email?.split('@')[0] || 'User',
+            displayName,
             role: owner ? 'admin' : 'user',
             isUnlimitedVip: owner,
             voiceCredits: FREE_TRIAL_CREDITS,
             notificationsEnabled: true,
             pendingGift: 0,
-            phone: /^\+?[0-9]{7,15}$/.test(value) ? value : '',
+            phone: phoneValue,
             createdAt: serverTimestamp()
           }, { merge: true }).catch(() => {});
-        }).catch(() => {});
+          setProfileLoaded(true);
+        }).catch(() => setProfileLoaded(true));
       }
     }, onListenError);
     let unsubAll = () => {};
@@ -1917,7 +2101,9 @@ function App() {
 
   const handleAuth = async () => {
     setAuthError('');
+    if (!namePhoneValid) { setAuthError(t.namePhoneMissing); return; }
     if (!isOnlineRef.current) { setAuthError(t.offlineNeedNet); return; }
+    stashNamePhone();
     try {
       if (isSignUp) await createUserWithEmailAndPassword(auth, email.trim(), password);
       else await signInWithEmailAndPassword(auth, email.trim(), password);
@@ -1926,7 +2112,9 @@ function App() {
 
   const handleGoogle = async () => {
     setAuthError('');
+    if (!namePhoneValid) { setAuthError(t.namePhoneMissing); return; }
     if (!isOnlineRef.current) { setAuthError(t.offlineNeedNet); return; }
+    stashNamePhone();
     if (!GOOGLE_CONFIGURED) {
       setAuthError(t.googleNotSetup);
       return;
@@ -2064,8 +2252,17 @@ function App() {
   const muted = isDark ? '#B8AE9C' : '#6B6252';
 
 
-  const alarmDate = activeAlarm ? new Date(activeAlarm.time) : null;
+  const isAdhanAlarm = Boolean(activeAlarm && activeAlarm.type === 'adhan');
+  const alarmDate = activeAlarm
+    ? new Date(isAdhanAlarm ? (activeAlarm.prayerTime || activeAlarm.time) : activeAlarm.time)
+    : null;
   const alarmTimeLabel = alarmDate ? formatTime12(alarmDate, language) : '';
+  const adhanPrayerName = activeAlarm
+    ? (activeAlarm.prayerName
+      || (activeAlarm.prayerKey
+        ? PRAYER_NAMES[language === 'en' ? 'en' : 'ar'][activeAlarm.prayerKey]
+        : ''))
+    : '';
 
   // Full-screen alarm UI shown when a reminder fires.
   // Approved alarm design: logo free above a compact card sized to the
@@ -2077,46 +2274,131 @@ function App() {
       <AppBackground dark style={{ direction: dir }}>
         <View style={styles.alarmWrap}>
           <StatusBar barStyle="light-content" />
-          <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
-          <View style={styles.alarmCard}>
-            <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
-            <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
-            <Text style={styles.alarmNow}>{t.alarmNow}</Text>
-          </View>
-          {showSnoozeOptions ? (
-            <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
-              {[5, 10, 15, 30].map((n) => (
-                <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
-                  <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+          {isAdhanAlarm ? (
+            <>
+              <Image source={require('./assets/logo.png')} style={styles.adhanLogo} resizeMode="contain" />
+              <View style={styles.mosqueArch}>
+                <MaterialCommunityIcons name="mosque" size={96} color={GOLD} />
+              </View>
+              <Text style={styles.adhanTitle}>{t.adhanTitle}</Text>
+              <Text style={styles.adhanPrayerName}>{adhanPrayerName}</Text>
+              <Text style={styles.adhanTime}>{alarmTimeLabel}</Text>
+              <Text style={styles.alarmNow}>
+                {activeAlarm && activeAlarm.leadMinutes > 0
+                  ? t.adhanInMinutes(activeAlarm.leadMinutes)
+                  : t.adhanNow}
+              </Text>
+              <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
+                <View style={styles.alarmRoundItem}>
+                  <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
+                    <Ionicons name="close" size={30} color="#EF4444" />
+                  </TouchableOpacity>
+                  <Text style={[styles.alarmRoundLabel, { color: '#EF4444' }]}>{t.closeAlarm}</Text>
+                </View>
+                <View style={styles.alarmRoundItem}>
+                  <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn}>
+                    <Ionicons name="checkmark" size={42} color="#000" />
+                  </TouchableOpacity>
+                  <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
+                </View>
+              </View>
+            </>
           ) : (
-            <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
-              <View style={styles.alarmRoundItem}>
-                <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmRoundBtn}>
-                  <Ionicons name="time-outline" size={30} color={GOLD} />
-                </TouchableOpacity>
-                <Text style={styles.alarmRoundLabel}>{t.postponeAlarm}</Text>
+            <>
+              <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
+              <View style={styles.alarmCard}>
+                <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
+                <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
+                <Text style={styles.alarmNow}>{t.alarmNow}</Text>
               </View>
-              <View style={styles.alarmRoundItem}>
-                <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn}>
-                  <Ionicons name="checkmark" size={42} color="#000" />
-                </TouchableOpacity>
-                <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
-              </View>
-              <View style={styles.alarmRoundItem}>
-                <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
-                  <Ionicons name="close" size={30} color="#EF4444" />
-                </TouchableOpacity>
-                <Text style={[styles.alarmRoundLabel, { color: '#EF4444' }]}>{t.cancelAlarm}</Text>
-              </View>
-            </View>
+              {showSnoozeOptions ? (
+                <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
+                  {[5, 10, 15, 30].map((n) => (
+                    <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
+                      <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : (
+                <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
+                  <View style={styles.alarmRoundItem}>
+                    <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmRoundBtn}>
+                      <Ionicons name="time-outline" size={30} color={GOLD} />
+                    </TouchableOpacity>
+                    <Text style={styles.alarmRoundLabel}>{t.postponeAlarm}</Text>
+                  </View>
+                  <View style={styles.alarmRoundItem}>
+                    <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn}>
+                      <Ionicons name="checkmark" size={42} color="#000" />
+                    </TouchableOpacity>
+                    <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
+                  </View>
+                  <View style={styles.alarmRoundItem}>
+                    <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
+                      <Ionicons name="close" size={30} color="#EF4444" />
+                    </TouchableOpacity>
+                    <Text style={[styles.alarmRoundLabel, { color: '#EF4444' }]}>{t.cancelAlarm}</Text>
+                  </View>
+                </View>
+              )}
+            </>
           )}
         </View>
       </AppBackground>
     </Modal>
   );
+
+  // Prayer options under the prayer toggle (only when it is on):
+  // how many minutes before the prayer to alert, and an on/off switch
+  // for each of the five prayers.
+  const prayerOptionsSection = (bgColor, fgColor, mutedColor) => {
+    if (!prayerAlerts) return null;
+    const names = PRAYER_NAMES[language === 'en' ? 'en' : 'ar'];
+    return (
+      <View style={[styles.card, { backgroundColor: bgColor, padding: 14, marginBottom: 10 }]}>
+        <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 8 }}>
+          {t.prayerLeadLabel}
+        </Text>
+        <View style={[styles.optionRow, { flexDirection: rowDir }]}>
+          {PRAYER_LEAD_OPTIONS.map((mins) => (
+            <TouchableOpacity key={mins}
+              onPress={() => changePrayerSettings({ ...prayerSettings, leadMinutes: mins })}
+              style={[styles.optionChip, { backgroundColor: bgColor },
+                prayerSettings.leadMinutes === mins && styles.optionChipActive]}>
+              <Text style={{ color: prayerSettings.leadMinutes === mins ? '#000' : fgColor, fontWeight: '800', fontSize: 14 }}>
+                {mins === 0 ? t.prayerLeadAtTime : t.prayerLeadMinutes(mins)}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginTop: 14, marginBottom: 4 }}>
+          {t.prayerEachLabel}
+        </Text>
+        {PRAYER_KEYS.map((key) => {
+          const on = prayerSettings.enabled[key] !== false;
+          return (
+            <TouchableOpacity key={key}
+              onPress={() => changePrayerSettings({
+                ...prayerSettings,
+                enabled: { ...prayerSettings.enabled, [key]: !on },
+              })}
+              style={{ flexDirection: rowDir, alignItems: 'center', paddingVertical: 8 }}>
+              <Ionicons name={on ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
+              <Text style={{
+                color: on ? fgColor : mutedColor, fontWeight: '800', fontSize: 15,
+                flex: 1, textAlign: align, marginHorizontal: 10,
+              }}>
+                {names[key]}
+              </Text>
+              <Text style={{ color: on ? GOLD : mutedColor, fontWeight: '900', fontSize: 14 }}>
+                {formatTime12(todayPrayers[key], language)}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    );
+  };
 
   const country = countryByCode(countryCode);
   const countryLabel = isRTL ? `${country.cityAr}، ${country.nameAr}` : `${country.cityEn}, ${country.nameEn}`;
@@ -2306,6 +2588,26 @@ function App() {
             </TouchableOpacity>
           </View>
 
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
+          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
+            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
+            <Ionicons name="globe-outline" size={26} color={GOLD} />
+            <View style={{ flex: 1, marginHorizontal: 10 }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16, textAlign: align }}>{t.country}</Text>
+              <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
+                {countryLabel} • {t.countryAuto}
+              </Text>
+            </View>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
+            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
+            <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
+              {t.prayerAlertsLabel} • {countryLabel}
+            </Text>
+          </TouchableOpacity>
+          {prayerOptionsSection('#14110A', '#FFFFFF', '#B8AE9C')}
+
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.micPerm}</Text>
           {permRow('mic-outline', t.micPerm, t.micPermDesc, permStatus.mic, requestMicPerm)}
 
@@ -2319,68 +2621,12 @@ function App() {
             </View>
           </TouchableOpacity>
 
-          <View style={{ flexDirection: rowDir, alignItems: 'center', marginTop: 18 }}>
-            <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align, marginTop: 0, flex: 1 }]}>{t.contactsTitle}</Text>
-            <TouchableOpacity onPress={() => Alert.alert(t.contactsTitle, t.contactsInfo)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ paddingHorizontal: 6 }}>
-              <Ionicons name="information-circle-outline" size={22} color={GOLD} />
-            </TouchableOpacity>
-          </View>
-          <View style={[styles.card, { backgroundColor: card, padding: 14 }]}>
-            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 21, textAlign: align }}>
-              {t.contactsDesc}
-            </Text>
-            <Text style={{ color: contactsGranted ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 8 }}>
-              {contactsGranted ? t.contactsOn(contactsList.length) : t.contactsOff}
-            </Text>
-            <TouchableOpacity onPress={() => loadContacts(true)} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
-              <Text style={styles.goldBtnText}>{contactsGranted ? t.contactsRefresh : t.contactsEnable}</Text>
-            </TouchableOpacity>
-            {!!contactsNotice && (
-              <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8 }}>{contactsNotice}</Text>
-            )}
-            {googleContactsSection()}
-          </View>
-
-          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
-          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
-            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
-            <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
-            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
-              {t.prayerAlertsLabel} • {countryLabel}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
-            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
-            <Ionicons name="globe-outline" size={26} color={GOLD} />
-            <View style={{ flex: 1, marginHorizontal: 10 }}>
-              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16, textAlign: align }}>{t.country}</Text>
-              <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
-                {countryLabel} • {t.countryAuto}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.phone}</Text>
-          <View style={[styles.card, { backgroundColor: '#14110A', padding: 14 }]}>
-            <TextInput value={phoneInput} onChangeText={(v) => { setPhoneInput(v); setPhoneNotice(''); }} placeholder={t.phonePh}
-              placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
-              style={[styles.input, { color: '#FFFFFF', textAlign: align, marginBottom: 6 }]} />
-            <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align }}>{t.phoneDesc}</Text>
-            <Text style={{ color: GOLD, fontWeight: '800', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 4 }}>{t.phoneRequired}</Text>
-            {!!phoneNotice && (
-              <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 6 }}>{phoneNotice}</Text>
-            )}
-          </View>
+          {contactsSyncRow('#14110A', '#FFFFFF')}
 
           <TouchableOpacity onPress={finishSetup}
-            disabled={!requiredPhoneValid(phoneInput) || !COUNTRIES.some((c) => c.code === countryCode)}
-            style={[styles.goldBtn, { marginTop: 16, opacity: (requiredPhoneValid(phoneInput) && COUNTRIES.some((c) => c.code === countryCode)) ? 1 : 0.45 }]}>
+            style={[styles.goldBtn, { marginTop: 16 }]}>
             <Text style={styles.goldBtnText}>{t.setupStart}</Text>
           </TouchableOpacity>
-          {(!requiredPhoneValid(phoneInput) || !COUNTRIES.some((c) => c.code === countryCode)) && (
-            <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: 'center', marginTop: 8 }}>{t.phoneMissing}</Text>
-          )}
         </ScrollView>
         {alarmModal}
         {countryPickerModal}
@@ -2404,6 +2650,28 @@ function App() {
           <Text style={styles.loginSub}>{t.loginSub}</Text>
 
           <View style={styles.loginCard}>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.fullName}</Text>
+            <View style={styles.inputRow}>
+              <Ionicons name="person-outline" size={20} color={GOLD} />
+              <TextInput value={loginName} onChangeText={setLoginName} placeholder={t.fullNamePh}
+                placeholderTextColor="#7A7264" autoComplete="name"
+                style={[styles.inputFlex, { textAlign: align }]} />
+            </View>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.phone}</Text>
+            <View style={styles.inputRow}>
+              <Ionicons name="call-outline" size={20} color={GOLD} />
+              <TouchableOpacity onPress={() => setShowCountryPicker(true)}>
+                <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, paddingHorizontal: 6 }}>
+                  +{DIAL_CODES[countryCode] || '20'}
+                </Text>
+              </TouchableOpacity>
+              <TextInput value={loginPhone} onChangeText={setLoginPhone} placeholder={t.phonePh}
+                placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
+                style={[styles.inputFlex, { textAlign: align }]} />
+            </View>
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginBottom: 6 }}>
+              {t.namePhoneRequired}
+            </Text>
             <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.email}</Text>
             <View style={styles.inputRow}>
               <Ionicons name="mail-outline" size={20} color={GOLD} />
@@ -2421,13 +2689,20 @@ function App() {
               </TouchableOpacity>
             </View>
             {authError ? <Text style={[styles.authError, { textAlign: align }]}>{authError}</Text> : null}
-            <TouchableOpacity onPress={handleAuth} style={styles.goldBtn}>
+            {!namePhoneValid && (
+              <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: align, marginBottom: 8 }}>
+                {t.namePhoneMissing}
+              </Text>
+            )}
+            <TouchableOpacity onPress={handleAuth} disabled={!namePhoneValid}
+              style={[styles.goldBtn, { opacity: namePhoneValid ? 1 : 0.45 }]}>
               <Text style={styles.goldBtnText}>{isSignUp ? t.signUp : t.signIn}</Text>
             </TouchableOpacity>
             <View style={styles.orRow}>
               <View style={styles.orLine} /><Text style={styles.orText}>{t.or}</Text><View style={styles.orLine} />
             </View>
-            <TouchableOpacity onPress={handleGoogle} style={styles.googleBtn}>
+            <TouchableOpacity onPress={handleGoogle} disabled={!namePhoneValid}
+              style={[styles.googleBtn, { opacity: namePhoneValid ? 1 : 0.45 }]}>
               <Text style={styles.googleG}>G</Text>
               <Text style={styles.googleText}>{t.google}</Text>
             </TouchableOpacity>
@@ -2445,6 +2720,65 @@ function App() {
           </View>
         </ScrollView>
         {alarmModal}
+        {countryPickerModal}
+      </SafeAreaView>
+      </AppBackground>
+    );
+  }
+
+  // Mandatory name + phone: accounts created before this rule (or missing
+  // either field) must complete them before entering the app.
+  if (profileLoaded && !(profileName.trim().length >= 2 && /^\+?[0-9]{7,15}$/.test(normalizePhone(phone)))) {
+    return (
+      <AppBackground dark>
+      <SafeAreaView style={[styles.container, { direction: dir }]}>
+        <StatusBar barStyle="light-content" />
+        <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
+          <Image source={require('./assets/logo.png')} style={styles.loginLogo} resizeMode="contain" />
+          <Text style={styles.loginName}>
+            <Text style={{ color: '#FFFFFF' }}>Brain</Text>
+            <Text style={{ color: GOLD }}>Box</Text>
+          </Text>
+          <View style={styles.loginCard}>
+            <Text style={[styles.fieldLabel, { textAlign: align, fontSize: 18 }]}>{t.completeProfileTitle}</Text>
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginBottom: 10 }}>
+              {t.completeProfileDesc}
+            </Text>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.fullName}</Text>
+            <View style={styles.inputRow}>
+              <Ionicons name="person-outline" size={20} color={GOLD} />
+              <TextInput value={loginName} onChangeText={setLoginName} placeholder={t.fullNamePh}
+                placeholderTextColor="#7A7264" autoComplete="name"
+                style={[styles.inputFlex, { textAlign: align }]} />
+            </View>
+            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.phone}</Text>
+            <View style={styles.inputRow}>
+              <Ionicons name="call-outline" size={20} color={GOLD} />
+              <TouchableOpacity onPress={() => setShowCountryPicker(true)}>
+                <Text style={{ color: GOLD, fontWeight: '900', fontSize: 15, paddingHorizontal: 6 }}>
+                  +{DIAL_CODES[countryCode] || '20'}
+                </Text>
+              </TouchableOpacity>
+              <TextInput value={loginPhone} onChangeText={setLoginPhone} placeholder={t.phonePh}
+                placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
+                style={[styles.inputFlex, { textAlign: align }]} />
+            </View>
+            {!!phoneNotice && (
+              <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: align, marginBottom: 8 }}>
+                {phoneNotice}
+              </Text>
+            )}
+            <TouchableOpacity onPress={saveNamePhone} disabled={!namePhoneValid}
+              style={[styles.goldBtn, { opacity: namePhoneValid ? 1 : 0.45 }]}>
+              <Text style={styles.goldBtnText}>{t.saveAndContinue}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => signOut(auth).catch(() => {})} style={styles.linkBtn}>
+              <Text style={{ color: muted, fontWeight: '700', fontSize: 14 }}>{t.logout}</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+        {alarmModal}
+        {countryPickerModal}
       </SafeAreaView>
       </AppBackground>
     );
@@ -2477,7 +2811,7 @@ function App() {
     }).length;
   });
   const weeklyMax = Math.max(1, ...weeklyPerDay);
-  const displayName = user.displayName || (user.email ? user.email.split('@')[0] : '');
+  const displayName = profileName || user.displayName || (user.email ? user.email.split('@')[0] : '');
 
   const filteredTasks = [...tasks]
     .sort((a, b) => ((b.createdAt && b.createdAt.seconds) || 0) - ((a.createdAt && a.createdAt.seconds) || 0))
@@ -2962,13 +3296,6 @@ function App() {
           </TouchableOpacity>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
-          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
-            style={[styles.card, styles.listCard, { backgroundColor: card }]}>
-            <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
-            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
-              {t.prayerAlertsLabel} • {countryLabel}
-            </Text>
-          </TouchableOpacity>
           <TouchableOpacity onPress={() => setShowCountryPicker(true)}
             style={[styles.card, styles.listCard, { backgroundColor: card, flexDirection: rowDir }]}>
             <Ionicons name="globe-outline" size={24} color={GOLD} />
@@ -2977,6 +3304,14 @@ function App() {
               <Text style={{ color: muted, fontWeight: '600', fontSize: 13, textAlign: align, marginTop: 2 }}>{countryLabel}</Text>
             </View>
           </TouchableOpacity>
+          <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
+            style={[styles.card, styles.listCard, { backgroundColor: card }]}>
+            <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
+            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
+              {t.prayerAlertsLabel} • {countryLabel}
+            </Text>
+          </TouchableOpacity>
+          {prayerOptionsSection(card, fg, muted)}
           <View style={[styles.card, { backgroundColor: card, padding: 14, marginTop: 10 }]}>
             <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 8 }}>
               {t.todayPrayerTimes} • {countryLabel}
@@ -3012,48 +3347,24 @@ function App() {
             )}
           </View>
 
-          <View style={{ flexDirection: rowDir, alignItems: 'center', marginTop: 18 }}>
-            <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align, marginTop: 0, flex: 1 }]}>{t.contactsTitle}</Text>
-            <TouchableOpacity onPress={() => Alert.alert(t.contactsTitle, t.contactsInfo)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ paddingHorizontal: 6 }}>
-              <Ionicons name="information-circle-outline" size={22} color={GOLD} />
-            </TouchableOpacity>
-          </View>
-          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
-            <Text style={{ color: contactsGranted ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align }}>
-              {contactsGranted ? t.contactsOn(contactsList.length) : t.contactsOff}
-            </Text>
-            <TouchableOpacity onPress={() => loadContacts(true)} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
-              <Text style={styles.goldBtnText}>{contactsGranted ? t.contactsRefresh : t.contactsEnable}</Text>
-            </TouchableOpacity>
-            {!!contactsNotice && (
-              <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8 }}>{contactsNotice}</Text>
-            )}
-            {googleContactsSection()}
-          </View>
+          {contactsSyncRow(card, fg)}
+          {contactsSync && googleContactsSection()}
 
-          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.backupTitle}</Text>
-          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
-            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 21, textAlign: align }}>{t.backupDesc}</Text>
-            <TouchableOpacity onPress={sendEmailBackup} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
-              <Text style={styles.goldBtnText}>{t.backupBtn}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={saveDriveBackup}
-              disabled={driveBackupBusy}
-              style={[styles.goldBtn, { marginTop: 10, paddingVertical: 10, opacity: driveBackupBusy ? 0.6 : 1 }]}
-            >
-              <Text style={styles.goldBtnText}>{t.driveBackupBtn}</Text>
-            </TouchableOpacity>
-            {!!driveBackupNotice && (
-              <Text style={{
-                color: driveBackupNotice.includes('✓') ? '#10B981' : '#EF4444',
-                fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8,
-              }}>
-                {driveBackupNotice}
-              </Text>
-            )}
-          </View>
+          <TouchableOpacity onPress={() => toggleDriveBackup(!driveBackup)}
+            style={[styles.card, styles.listCard, { backgroundColor: card, flexDirection: rowDir, opacity: driveBackupBusy ? 0.6 : 1 }]}>
+            <Ionicons name={driveBackup ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+            <Text style={{ color: fg, fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
+              {t.backupTitle}
+            </Text>
+          </TouchableOpacity>
+          {!!driveBackupNotice && (
+            <Text style={{
+              color: driveBackupNotice.includes('✓') ? '#10B981' : '#EF4444',
+              fontWeight: '700', fontSize: 13, textAlign: align, marginBottom: 10,
+            }}>
+              {driveBackupNotice}
+            </Text>
+          )}
 
           <TouchableOpacity onPress={() => setShowTerms(true)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
@@ -3381,6 +3692,18 @@ const styles = StyleSheet.create({
     paddingVertical: 14, alignItems: 'center', backgroundColor: 'rgba(16,14,9,0.9)',
   },
   alarmSnoozeText: { color: GOLD, fontWeight: '900', fontSize: 17 },
+  adhanLogo: { width: 64, height: 64, marginBottom: 14 },
+  mosqueArch: {
+    alignItems: 'center', justifyContent: 'center',
+    width: 190, height: 198, paddingTop: 22,
+    backgroundColor: 'rgba(16,14,9,0.88)', borderWidth: 1.5,
+    borderColor: 'rgba(245,184,46,0.65)',
+    borderTopLeftRadius: 95, borderTopRightRadius: 95,
+    borderBottomLeftRadius: 26, borderBottomRightRadius: 26,
+  },
+  adhanTitle: { color: GOLD, fontSize: 30, fontWeight: '900', textAlign: 'center', marginTop: 26 },
+  adhanPrayerName: { color: '#FFFFFF', fontSize: 46, fontWeight: '900', textAlign: 'center', lineHeight: 60, marginTop: 2 },
+  adhanTime: { color: GOLD, fontSize: 40, fontWeight: '900', textAlign: 'center', marginTop: 4 },
 });
 
 class ErrorBoundary extends React.Component {

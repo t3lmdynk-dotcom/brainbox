@@ -22,8 +22,9 @@ service cloud.firestore {
           'email', 'displayName', 'role', 'isUnlimitedVip',
           'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt', 'vipUntil', 'phone'
         ])
-        // Optional phone for WhatsApp offers: empty, or 7-15 digits
-        // with an optional leading +.
+        // Name + phone are mandatory at sign-up (enforced in the app);
+        // phone is empty only for accounts created before that rule, or
+        // 7-15 digits with an optional leading +.
         && (!('phone' in d)
           || (d.phone is string && d.phone.matches('^\\+?[0-9]{7,15}$|^$')))
         && d.email == request.auth.token.email
