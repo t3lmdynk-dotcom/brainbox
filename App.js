@@ -25,6 +25,7 @@ import {
   sendPasswordResetEmail, GoogleAuthProvider, signInWithCredential
 } from 'firebase/auth';
 import { analyzeCommand as parseCommand } from './commandParser';
+import { matchContacts, normalizeNameForMatch } from './contactMatch';
 import {
   getFirestore, initializeFirestore, memoryLocalCache, memoryLruGarbageCollector,
   collection, updateDoc, deleteDoc, doc, setDoc,
@@ -143,48 +144,10 @@ function formatTime12(value, lang) {
   return `${h12}:${String(min).padStart(2, '0')} ${period}`;
 }
 
-// ---- Client follow-up, contacts matching, daily summary (2.1.6) ----
-// Contacts are read on-device only (expo-contacts) and never uploaded.
-function normalizeNameForMatch(text) {
-  return String(text || '')
-    .replace(/[\u064B-\u065F\u0670]/g, '')
-    .replace(/ـ/g, '')
-    .replace(/[إأآ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .toLowerCase()
-    .replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-function nameTokens(text) {
-  return normalizeNameForMatch(text).split(' ')
-    .map((w) => (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w))
-    .filter((w) => w.length >= 2);
-}
-// Match an appointment title against on-device contacts. Returns
-// contacts sorted best-first; empty when nothing plausibly matches.
-function matchContacts(title, contacts) {
-  const titleNorm = normalizeNameForMatch(title);
-  const titleTokens = new Set(nameTokens(title));
-  if (!titleNorm || !contacts || !contacts.length) return [];
-  const scored = [];
-  for (const c of contacts) {
-    if (!c || !c.name || !c.numbers || !c.numbers.length) continue;
-    const cNorm = normalizeNameForMatch(c.name);
-    const cTokens = nameTokens(c.name);
-    if (!cTokens.length) continue;
-    let score = 0;
-    if (cNorm && titleNorm.includes(cNorm)) score = 100 + cTokens.length;
-    else if (cTokens.every((w) => titleTokens.has(w))) score = 80 + cTokens.length;
-    else if (cTokens[0].length >= 3 && titleTokens.has(cTokens[0])) score = 50;
-    else if (cTokens.some((w) => w.length >= 4 && titleTokens.has(w))) score = 40;
-    if (score) scored.push({ ...c, score });
-  }
-  return scored.sort((a, b) => b.score - a.score).slice(0, 8);
-}
+// ---- Client follow-up, contacts matching, daily summary ----
+// Contacts are read on-device only and never uploaded. Name matching
+// (Arabic spoken vs English saved names and vice versa) lives in
+// contactMatch.js and is shared by card buttons and voice commands.
 function intlDigits(number) {
   let d = String(number || '').replace(/[^0-9+]/g, '');
   if (d.startsWith('+')) d = d.slice(1);
@@ -615,6 +578,10 @@ const STRINGS = {
     followUpBadDate: 'اكتب تاريخ صحيح زي 10/1.',
     callBtn: 'اتصال', whatsappBtn: 'واتساب',
     chooseContact: 'اختار العميل',
+    contactSyncOff: 'فعّل مزامنة أرقام الهاتف من الإعدادات برقم تليفونك الأول، وبعدين قول اتصلي بالاسم.',
+    contactNotFound: (name) => `مش لاقي «${name}» في أرقامك المتزامنة. جرّب الاسم زي ما هو متسجل.`,
+    callingContact: (name) => `بنتصل بـ${name}...`,
+    openingWhatsapp: (name) => `بنفتح واتساب ${name}...`,
     contactsTitle: 'مزامنة أرقام الهاتف',
     contactsDenied: 'الإذن اترفض. تقدر تفعّله من إعدادات التطبيق في جهازك.',
     googleContactsFailed: 'مزامنة جوجل ما كملتش، حاول تاني.',
@@ -732,6 +699,10 @@ const STRINGS = {
     followUpBadDate: 'Enter a valid date like 10/1.',
     callBtn: 'Call', whatsappBtn: 'WhatsApp',
     chooseContact: 'Choose the client',
+    contactSyncOff: 'Enable phone contacts sync in Settings with your phone number first, then say call and the name.',
+    contactNotFound: (name) => `Could not find "${name}" in your synced contacts. Try the name as saved.`,
+    callingContact: (name) => `Calling ${name}...`,
+    openingWhatsapp: (name) => `Opening WhatsApp for ${name}...`,
     contactsTitle: 'Phone contacts sync',
     contactsDenied: 'Permission was denied. You can enable it in your device app settings.',
     googleContactsFailed: 'Google sync did not finish, try again.',
@@ -1233,21 +1204,52 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phone, contactsSync]);
 
-  const openContactAction = (contact, action) => {
+  const deductVoiceCredit = () => {
+    if (!isVip && user) {
+      setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true }).catch(() => {});
+    }
+  };
+  const openContactAction = (contact, action, chargeVoice) => {
     const number = contact && contact.numbers && contact.numbers[0];
     if (!number) return;
     setContactPicker(null);
+    if (chargeVoice) deductVoiceCredit();
+    setNotice(action === 'whatsapp' ? t.openingWhatsapp(contact.name) : t.callingContact(contact.name));
     if (action === 'whatsapp') {
       Linking.openURL(`https://wa.me/${intlDigits(number)}`).catch(() => {});
     } else {
       Linking.openURL(`tel:${String(number).replace(/[^0-9+]/g, '')}`).catch(() => {});
     }
   };
+  // One picker row per number, so a contact with two numbers is a choice.
+  const expandContactNumbers = (matches) => matches.flatMap((c) => (
+    (c.numbers || []).map((number) => ({ ...c, numbers: [number] }))
+  ));
   const contactAction = (title, action) => {
-    const matches = matchContacts(title, allContacts);
+    const matches = expandContactNumbers(matchContacts(title, allContacts));
     if (!matches.length) return;
     if (matches.length === 1) openContactAction(matches[0], action);
     else setContactPicker({ matches, action });
+  };
+  // Voice/text contact command (2.3.1): «اتصلي بمحمد سمير», «كلم محمد»,
+  // «ابعت واتساب لمحمد» — search synced contacts (Arabic spoken name
+  // matches English saved names and vice versa) and call/open WhatsApp
+  // immediately; picker when several match, clear message when none do.
+  const handleContactCommand = (command) => {
+    setAiPreview(null);
+    setTranscript('');
+    if (!contactsSync || !allContacts.length) {
+      setNotice(t.contactSyncOff);
+      setActiveTab('settings');
+      return;
+    }
+    const matches = expandContactNumbers(matchContacts(command.name, allContacts));
+    if (!matches.length) {
+      setNotice(t.contactNotFound(command.name));
+      return;
+    }
+    if (matches.length === 1) openContactAction(matches[0], command.action, true);
+    else setContactPicker({ matches, action: command.action, chargeVoice: true });
   };
   // Card action buttons on ONE row, all exactly the same size (flex: 1,
   // same height): follow-up (appointments) + call + WhatsApp when the
@@ -1840,6 +1842,10 @@ function App() {
       return;
     }
     const parsed = parseCommand(text);
+    if (parsed && parsed.kind === 'contact') {
+      handleContactCommand(parsed);
+      return;
+    }
     // Show the editable time in 12-hour form; savePreviewItem parses it back.
     if (parsed && parsed.time24) {
       parsed.time24 = formatTime12(parsed.time24, language);
@@ -2006,7 +2012,7 @@ function App() {
           </View>
           <ScrollView>
             {(contactPicker ? contactPicker.matches : []).map((c) => (
-              <TouchableOpacity key={c.id || c.name} onPress={() => openContactAction(c, contactPicker.action)}
+              <TouchableOpacity key={`${c.id || c.name}-${c.numbers[0]}`} onPress={() => openContactAction(c, contactPicker.action, contactPicker.chargeVoice)}
                 style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
                 <Ionicons name={contactPicker && contactPicker.action === 'whatsapp' ? 'logo-whatsapp' : 'call-outline'}
                   size={22} color={contactPicker && contactPicker.action === 'whatsapp' ? '#25D366' : GOLD} />

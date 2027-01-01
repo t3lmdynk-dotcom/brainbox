@@ -101,8 +101,54 @@ function cleanTitle(original, normalized) {
   return title || original.trim();
 }
 
+// Immediate contact commands (2.3.1): «اتصلي بمحمد سمير», «كلم محمد»,
+// «ابعت واتساب لمحمد», "call Mohamed", "whatsapp Mohamed". Anything
+// with a reminder/time marker («فكرني أكلم أحمد بكرة») stays an
+// appointment, never an immediate call.
+const L_NAMES = new Set(['لينا', 'ليلى', 'ليلي', 'لبنى', 'لمى', 'لؤي', 'لطفي', 'لارا', 'لؤلؤة']);
+const B_NAMES = new Set(['باسم', 'بدر', 'بسمة', 'بسمه', 'بهاء', 'بلال', 'بشير', 'باسل', 'بولا', 'بيتر', 'بشري', 'بشرى']);
+function stripNamePreposition(name, prep) {
+  const parts = name.split(' ');
+  let first = parts[0] || '';
+  if (first.startsWith(prep + prep)) first = first.slice(1);
+  else if (first.startsWith(prep) && first.length > 2 && !L_NAMES.has(first) && !B_NAMES.has(first)) {
+    first = first.slice(1);
+  }
+  parts[0] = first;
+  return parts.join(' ').trim();
+}
+export function parseContactCommand(text) {
+  const original = String(text || '').trim();
+  const t = normalizeForMatch(original)
+    .replace(/^(يا\s+سوسو|سوسو|لو\s+سمحت|من\s+فضلك)\s+/, '');
+  if (!t) return null;
+  const hasTimeMarker = /(فكرني|ذكرني|نبهني|موعد|معاد|ميعاد|متابعة|متابعه|بكرة|النهاردة|النهارده|بعد|كمان|الساعة|يوم\s)/.test(t);
+  if (hasTimeMarker) return null;
+  let m = t.match(/^(?:ابعت|ابعتي|ابعث|ابعتلي)\s+(?:رسالة\s+)?(?:واتساب|واتس\s*اب|whatsapp)\s+(?:ل\s+|الى\s+|إلى\s+)?(.+)$/i)
+    || t.match(/^(?:افتح|افتحي)\s+(?:واتساب|whatsapp)\s+(?:مع\s+|ل\s+)?(.+)$/i)
+    || t.match(/^(?:واتساب|whatsapp)\s+(.+)$/i)
+    || t.match(/^send\s+(?:a\s+)?whatsapp\s+(?:to\s+)?(.+)$/i)
+    || t.match(/^message\s+(.+?)\s+on\s+whatsapp$/i);
+  if (m && m[1].trim()) {
+    return { kind: 'contact', action: 'whatsapp', name: stripNamePreposition(m[1].trim(), 'ل') };
+  }
+  m = t.match(/^(?:اتصل|اتصلي|اتصلى|اتصللي)\s+(?:ب\s+|على\s+)?(.+)$/)
+    || t.match(/^(?:رن|رني)\s+على\s+(.+)$/)
+    || t.match(/^call\s+(.+)$/i);
+  if (m && m[1].trim()) {
+    return { kind: 'contact', action: 'call', name: stripNamePreposition(m[1].trim(), 'ب') };
+  }
+  m = t.match(/^(?:كلم|كلمي|كلمى)\s+(.+)$/);
+  if (m && m[1].trim()) {
+    return { kind: 'contact', action: 'call', name: m[1].trim() };
+  }
+  return null;
+}
+
 export function analyzeCommand(text, now = new Date()) {
   const original = String(text || '').trim();
+  const contactCommand = parseContactCommand(original);
+  if (contactCommand) return contactCommand;
   const t = normalizeForMatch(original);
 
   const isFollowUp = /(متابعة|متابعه)/.test(t);
