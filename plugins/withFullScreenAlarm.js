@@ -3,8 +3,9 @@
 //   reminders can launch a full-screen alarm UI and survive a reboot.
 // - Marks MainActivity showWhenLocked/turnScreenOn so the alarm screen can
 //   appear over the lock screen.
-// - Copies assets/alarm.wav into res/raw so the notification channel can
-//   use it as its sound even when the app process is not running.
+// - Copies assets/alarm.wav (appointment bell) and assets/adhan.mp3
+//   (prayer adhan recording) into res/raw so their notification channels
+//   can use them as sounds even when the app process is not running.
 const { withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
@@ -53,6 +54,10 @@ function withAlarmSound(config) {
       );
       fs.mkdirSync(destDir, { recursive: true });
       fs.copyFileSync(src, path.join(destDir, 'alarm.wav'));
+      const adhanSrc = path.join(cfg.modRequest.projectRoot, 'assets', 'adhan.mp3');
+      if (fs.existsSync(adhanSrc)) {
+        fs.copyFileSync(adhanSrc, path.join(destDir, 'adhan.mp3'));
+      }
       return cfg;
     },
   ]);
