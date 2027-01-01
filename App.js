@@ -127,9 +127,28 @@ async function scheduleAlarmNotification({ title, body, timestamp, data }) {
   return createExactTrigger(notification, timestamp);
 }
 
-// Required by Notifee: registered at top level. Pressing/full-screen
-// launching the alarm opens the activity, where the alarm screen is shown.
-notifee.onBackgroundEvent(async () => {});
+// Required by Notifee: registered at top level. When the alarm fires with
+// the app closed/backgrounded, the full-screen intent only launches
+// MainActivity — getInitialNotification does not reliably carry the alarm
+// in that path, so persist it here; the UI picks it up on mount/foreground
+// and shows the alarm screen instead of the normal app.
+const PENDING_ALARM_KEY = 'brainbox-pending-alarm';
+notifee.onBackgroundEvent(async ({ type, detail }) => {
+  try {
+    const n = detail && detail.notification;
+    if (!n || !n.data || n.data.type !== 'alarm') return;
+    if (type === EventType.DELIVERED || type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+      await AsyncStorage.setItem(PENDING_ALARM_KEY, JSON.stringify({
+        id: n.id,
+        appointmentId: n.data.appointmentId || '',
+        title: n.data.title || n.title || '',
+        body: n.data.body || n.body || '',
+        time: Number(n.data.time) || Date.now(),
+        savedAt: Date.now(),
+      }));
+    }
+  } catch (e) {}
+});
 
 const firebaseConfig = {
   apiKey: "AIzaSyBHnevCzykFzsone7v1fwiPcFNTpMEk05A",
@@ -592,11 +611,21 @@ function App() {
   }, []);
 
   // Show the full-screen alarm UI whenever a reminder fires / is opened.
+  // Sources, in order: foreground event, initial notification (press),
+  // pending alarm saved by the background handler (full-screen launch),
+  // and any alarm still displayed in the shade. Checked on mount and on
+  // every return to foreground so the alarm is never lost and always
+  // skips the welcome splash.
   useEffect(() => {
+    const showAlarm = (alarm) => {
+      if (!alarm || !alarm.title) return;
+      setShowWelcome(false);
+      setShowSnoozeOptions(false);
+      setActiveAlarm(alarm);
+    };
     const showFrom = (notification) => {
       if (!notification || !notification.data || notification.data.type !== 'alarm') return;
-      setShowSnoozeOptions(false);
-      setActiveAlarm({
+      showAlarm({
         id: notification.id,
         appointmentId: notification.data.appointmentId || '',
         title: notification.data.title || notification.title || '',
@@ -604,15 +633,44 @@ function App() {
         time: Number(notification.data.time) || Date.now(),
       });
     };
+    const checkPending = async () => {
+      try {
+        const raw = await AsyncStorage.getItem(PENDING_ALARM_KEY);
+        if (raw) {
+          const pending = JSON.parse(raw);
+          // Only resurrect a recent alarm (fired within the last 30 min).
+          if (pending && Date.now() - (pending.savedAt || pending.time || 0) < 30 * 60000) {
+            showAlarm(pending);
+            return;
+          }
+          await AsyncStorage.removeItem(PENDING_ALARM_KEY).catch(() => {});
+        }
+      } catch (e) {}
+      try {
+        const displayed = await notifee.getDisplayedNotifications();
+        const alarms = (displayed || [])
+          .map((d) => d.notification)
+          .filter((n) => n && n.data && n.data.type === 'alarm')
+          .sort((a, b) => (Number(b.data.time) || 0) - (Number(a.data.time) || 0));
+        if (alarms.length) showFrom(alarms[0]);
+      } catch (e) {}
+    };
     notifee.getInitialNotification().then((initial) => {
-      if (initial) showFrom(initial.notification);
-    }).catch(() => {});
+      if (initial && initial.notification && initial.notification.data && initial.notification.data.type === 'alarm') {
+        showFrom(initial.notification);
+      } else {
+        checkPending();
+      }
+    }).catch(() => { checkPending(); });
     const unsubscribe = notifee.onForegroundEvent(({ type, detail }) => {
       if (type === EventType.DELIVERED || type === EventType.PRESS || type === EventType.ACTION_PRESS) {
         showFrom(detail.notification);
       }
     });
-    return unsubscribe;
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkPending();
+    });
+    return () => { unsubscribe(); appStateSub.remove(); };
   }, []);
 
   // Alarm sound + vibration while the alarm screen is up (auto-silence 2 min).
@@ -653,6 +711,7 @@ function App() {
   }, [activeAlarm]);
 
   const closeAlarm = async () => {
+    await AsyncStorage.removeItem(PENDING_ALARM_KEY).catch(() => {});
     if (activeAlarm && activeAlarm.id) {
       await notifee.cancelNotification(activeAlarm.id).catch(() => {});
     }
