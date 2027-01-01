@@ -12,6 +12,11 @@ const path = require('path');
 const PERMISSIONS = [
   'android.permission.USE_FULL_SCREEN_INTENT',
   'android.permission.RECEIVE_BOOT_COMPLETED',
+  // Background operation is a basic requirement: lets the first-run setup
+  // ask Android to exempt BrainBox from battery optimization so reminders
+  // fire on time, full-screen, even when the app is closed.
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.FOREGROUND_SERVICE',
 ];
 
 function withAlarmManifest(config) {
