@@ -113,8 +113,11 @@ service cloud.firestore {
       allow update: if signedIn()
         && resource.data.uid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['completed'])
-        && request.resource.data.completed is bool;
+          .hasOnly(['completed', 'completedAt'])
+        && request.resource.data.completed is bool
+        && (!('completedAt' in request.resource.data)
+          || request.resource.data.completedAt == null
+          || request.resource.data.completedAt is timestamp);
     }
 
     match /appointments/{appointmentId} {

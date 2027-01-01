@@ -78,6 +78,8 @@ function cleanTitle(original, normalized) {
     /(فكرني|ذكرني|فكروني|نبهني)/g,
     /(اعمل|ضيف|سجل|اكتب)\s+(لي\s+)?(مهمة|مهمه|موعد|معاد|ميعاد)/g,
     /بعد\s+بكرة/g,
+    /(بعد|كمان)\s+(اسبوع|أسبوع)/g,
+    /الاسبوع\s+(الجاي|القادم)/g,
     /بكرة/g,
     /النهاردة/g,
     /النهارده/g,
@@ -102,7 +104,8 @@ export function analyzeCommand(text, now = new Date()) {
   const original = String(text || '').trim();
   const t = normalizeForMatch(original);
 
-  const hasReminderWord = /(فكرني|ذكرني|نبهني|اجتماع|موعد|معاد|ميعاد|زيارة|زياره)/.test(t);
+  const isFollowUp = /(متابعة|متابعه)/.test(t);
+  const hasReminderWord = isFollowUp || /(فكرني|ذكرني|نبهني|اجتماع|موعد|معاد|ميعاد|زيارة|زياره)/.test(t);
 
   // ---- Relative time: كمان/بعد X دقيقة/ساعة، نص ساعة، ربع ساعة، ساعتين
   let relativeMinutes = null;
@@ -121,7 +124,8 @@ export function analyzeCommand(text, now = new Date()) {
   // ---- Day offset: بكرة / بعد بكرة / weekday name
   let dayOffset = 0;
   let hasDay = false;
-  if (/بعد\s+بكرة/.test(t)) { dayOffset = 2; hasDay = true; }
+  if (/(?:بعد|كمان)\s+(?:اسبوع|أسبوع)|الاسبوع\s+(?:الجاي|القادم)/.test(t)) { dayOffset = 7; hasDay = true; }
+  else if (/بعد\s+بكرة/.test(t)) { dayOffset = 2; hasDay = true; }
   else if (/بكرة/.test(t)) { dayOffset = 1; hasDay = true; }
   else {
     const wd = t.match(/يوم\s+(الاحد|الاتنين|الاثنين|التلات|الثلاثاء|الاربع|الأربعاء|الخميس|الجمعة|السبت)/);
@@ -193,11 +197,27 @@ export function analyzeCommand(text, now = new Date()) {
     }
   }
 
-  const title = cleanTitle(original, t);
+  let title = cleanTitle(original, t);
+  if (isFollowUp) {
+    // «متابعة أحمد» / «اعمل متابعة لأحمد بكرة» / «فكرني بمتابعة مع أحمد»
+    title = title
+      .replace(/^(اعمل|ضيف|سجل|اكتب)\s+/, '')
+      .replace(/^ب?متابع[ةه]\s+مع\s+/, 'متابعة ')
+      .replace(/^بمتابع[ةه]\s+/, 'متابعة ')
+      .replace(/^متابع[ةه]\s+/, 'متابعة ')
+      .trim();
+    // «متابعة لأحمد»: the ل is a preposition, not part of the name
+    // (checked on the original so names like ليلى stay intact).
+    if (/متابع[ةه]\s+ل[أإا]/.test(original)) {
+      title = title.replace(/^متابعة\s+ل/, 'متابعة ');
+    }
+    if (!title.startsWith('متابعة')) title = `متابعة ${title}`.trim();
+  }
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
   return {
     kind: isAppointment ? 'appointment' : 'task',
+    isFollowUp,
     title,
     time24: target ? formatTime24(target) : '',
     triggerDate: target,

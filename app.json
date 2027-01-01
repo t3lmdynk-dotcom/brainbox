@@ -3,7 +3,7 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.1.5",
+    "version": "2.1.6",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
@@ -24,12 +24,13 @@
       "bundleIdentifier": "com.brainbox.v2",
       "infoPlist": {
         "NSMicrophoneUsageDescription": "يحتاج BrainBox إلى الميكروفون لتسجيل مهامك ومواعيدك صوتياً.",
-        "NSSpeechRecognitionUsageDescription": "يستخدم BrainBox التعرف الصوتي لتحويل كلامك إلى مهام ومواعيد."
+        "NSSpeechRecognitionUsageDescription": "يستخدم BrainBox التعرف الصوتي لتحويل كلامك إلى مهام ومواعيد.",
+        "NSContactsUsageDescription": "يقرأ BrainBox جهات اتصالك على جهازك فقط عشان تقدر تكلم العميل أو تبعت له واتساب من المهمة أو الموعد، ومش بيترفع أي رقم على سيرفر."
       }
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 16,
+      "versionCode": 17,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
@@ -45,7 +46,11 @@
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
-        "android.permission.FOREGROUND_SERVICE"
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.READ_CONTACTS"
+      ],
+      "blockedPermissions": [
+        "android.permission.WRITE_CONTACTS"
       ]
     },
     "plugins": [
@@ -63,7 +68,13 @@
         }
       ],
       "@react-native-google-signin/google-signin",
-      "./plugins/withFullScreenAlarm"
+      "./plugins/withFullScreenAlarm",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "السماح لـ BrainBox بقراءة جهات الاتصال على جهازك فقط للاتصال بالعملاء من التطبيق، من غير رفع أي رقم على سيرفر."
+        }
+      ]
     ],
     "icon": "./assets/icon.png",
     "scheme": "brainbox"

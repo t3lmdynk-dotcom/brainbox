@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
   ScrollView, Modal, SafeAreaView, StatusBar, ImageBackground, I18nManager, Animated, Dimensions,
-  Platform, Vibration, Linking, AppState, PermissionsAndroid
+  Platform, Vibration, Linking, AppState, PermissionsAndroid, Alert
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -16,6 +16,7 @@ import mobileAds, { RewardedAd, RewardedAdEventType, AdEventType, TestIds } from
 import Constants from 'expo-constants';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
+import * as Contacts from 'expo-contacts';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -202,6 +203,198 @@ async function rescheduleAdhan({ enabled, countryCode, lang }) {
         timestamp: at,
       }).catch(() => {});
     }
+  }
+}
+
+
+// ---- Client follow-up, contacts matching, daily summary (2.1.6) ----
+// Contacts are read on-device only (expo-contacts) and never uploaded.
+function normalizeNameForMatch(text) {
+  return String(text || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/ـ/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function nameTokens(text) {
+  return normalizeNameForMatch(text).split(' ')
+    .map((w) => (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w))
+    .filter((w) => w.length >= 2);
+}
+// Match a task/appointment title against on-device contacts. Returns
+// contacts sorted best-first; empty when nothing plausibly matches.
+function matchContacts(title, contacts) {
+  const titleNorm = normalizeNameForMatch(title);
+  const titleTokens = new Set(nameTokens(title));
+  if (!titleNorm || !contacts || !contacts.length) return [];
+  const scored = [];
+  for (const c of contacts) {
+    if (!c || !c.name || !c.numbers || !c.numbers.length) continue;
+    const cNorm = normalizeNameForMatch(c.name);
+    const cTokens = nameTokens(c.name);
+    if (!cTokens.length) continue;
+    let score = 0;
+    if (cNorm && titleNorm.includes(cNorm)) score = 100 + cTokens.length;
+    else if (cTokens.every((w) => titleTokens.has(w))) score = 80 + cTokens.length;
+    else if (cTokens[0].length >= 3 && titleTokens.has(cTokens[0])) score = 50;
+    else if (cTokens.some((w) => w.length >= 4 && titleTokens.has(w))) score = 40;
+    if (score) scored.push({ ...c, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).slice(0, 8);
+}
+function intlDigits(number) {
+  let d = String(number || '').replace(/[^0-9+]/g, '');
+  if (d.startsWith('+')) d = d.slice(1);
+  if (d.startsWith('00')) d = d.slice(2);
+  // Egyptian local mobile 01xxxxxxxxx -> 20 1xxxxxxxxx for WhatsApp.
+  if (/^01[0-9]{9}$/.test(d)) d = `20${d.slice(1)}`;
+  return d;
+}
+
+// ---- Google Contacts sync (People API, read + write, on-device cache) ----
+// Like Truecaller-style account sync: with the user's permission we read
+// their Google account contacts and merge them with device contacts for
+// call/WhatsApp matching, and new/edited clients saved in the app are
+// written back to their Google account. Nothing goes to our server; the
+// merged list is cached only in AsyncStorage on this device.
+const GOOGLE_CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts';
+const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const GOOGLE_CONTACTS_CACHE_KEY = 'brainbox-google-contacts-v1';
+const GOOGLE_CONTACTS_ENABLED_KEY = 'brainbox-google-contacts-enabled';
+function contactKey(c) {
+  const num = intlDigits(c && c.numbers && c.numbers[0]);
+  return `${normalizeNameForMatch(c && c.name)}|${num}`;
+}
+function mergeContacts(deviceRows, googleRows) {
+  const seen = new Set();
+  const out = [];
+  for (const c of [...(googleRows || []), ...(deviceRows || [])]) {
+    if (!c || !c.name || !c.numbers || !c.numbers.length) continue;
+    const key = contactKey(c);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
+  }
+  return out;
+}
+async function peopleApi(accessToken, path, options = {}) {
+  const res = await fetch(`https://people.googleapis.com/v1/${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  let body = null;
+  try { body = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const err = new Error(`people-api-${res.status}`);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  return body;
+}
+function personToContact(person) {
+  const names = (person && person.names) || [];
+  const phones = (person && person.phoneNumbers) || [];
+  const name = (names[0] && (names[0].displayName || names[0].unstructuredName)) || '';
+  const numbers = phones.map((ph) => ph.canonicalForm || ph.value || '').filter(Boolean);
+  if (!name || !numbers.length) return null;
+  return {
+    id: person.resourceName || `google-${normalizeNameForMatch(name)}`,
+    resourceName: person.resourceName || '',
+    etag: person.etag || '',
+    name,
+    numbers,
+    source: 'google',
+  };
+}
+async function fetchGoogleContacts(accessToken) {
+  const rows = [];
+  let pageToken = '';
+  do {
+    const qs = new URLSearchParams({
+      personFields: 'names,phoneNumbers',
+      pageSize: '1000',
+      sortOrder: 'FIRST_NAME_ASCENDING',
+    });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const body = await peopleApi(accessToken, `people/me/connections?${qs.toString()}`);
+    for (const person of (body && body.connections) || []) {
+      const row = personToContact(person);
+      if (row) rows.push(row);
+    }
+    pageToken = (body && body.nextPageToken) || '';
+  } while (pageToken);
+  return rows;
+}
+
+// Absolute date of a stored appointment: createdAt day + dayOffset at time24.
+function appointmentDate(ap) {
+  const created = ap && ap.createdAt && typeof ap.createdAt.seconds === 'number'
+    ? new Date(ap.createdAt.seconds * 1000) : new Date();
+  const d = new Date(created.getFullYear(), created.getMonth(), created.getDate());
+  d.setDate(d.getDate() + (Number(ap && ap.dayOffset) || 0));
+  const m = /^(\d{1,2}):(\d{2})/.exec(String((ap && (ap.time24 || ap.time)) || '09:00'));
+  d.setHours(m ? parseInt(m[1], 10) : 9, m ? parseInt(m[2], 10) : 0, 0, 0);
+  return d;
+}
+const DAILY_ID_PREFIX = 'brainbox-daily-';
+// Local 8am summary of today's appointments + remaining tasks, for today
+// (if still ahead) and tomorrow. Re-scheduled whenever data changes, so
+// the text is fresh. This is the in-app version until WhatsApp Business
+// sending is set up.
+async function rescheduleDailySummary({ enabled, appointments, tasks, lang }) {
+  try {
+    const ids = await notifee.getTriggerNotificationIds();
+    const old = (ids || []).filter((id) => String(id).startsWith(DAILY_ID_PREFIX));
+    if (old.length) await notifee.cancelTriggerNotifications(old).catch(() => {});
+  } catch (e) {}
+  if (!enabled) return;
+  const channelId = await ensureReminderChannel();
+  const remaining = (tasks || []).filter((tk) => !tk.completed).length;
+  for (let offset = 0; offset <= 1; offset += 1) {
+    const day = new Date();
+    day.setDate(day.getDate() + offset);
+    day.setHours(8, 0, 0, 0);
+    if (day.getTime() <= Date.now()) continue;
+    const sameDay = (appointments || [])
+      .map((ap) => ({ ap, when: appointmentDate(ap) }))
+      .filter(({ when }) => when.getFullYear() === day.getFullYear()
+        && when.getMonth() === day.getMonth() && when.getDate() === day.getDate())
+      .sort((a, b) => a.when - b.when);
+    const first = sameDay.length
+      ? (lang === 'en'
+        ? ` First: ${sameDay[0].ap.title} at ${formatTime12(sameDay[0].when, lang)}.`
+        : ` أولهم: ${sameDay[0].ap.title} الساعة ${formatTime12(sameDay[0].when, lang)}.`)
+      : '';
+    const stamp = `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
+    await createExactTrigger({
+      id: `${DAILY_ID_PREFIX}${stamp}`,
+      title: lang === 'en' ? '☀️ Your day at a glance' : '☀️ ملخص يومك',
+      body: lang === 'en'
+        ? `You have ${sameDay.length} appointments today and ${remaining} tasks remaining.${first}`
+        : `عندك ${sameDay.length} مواعيد النهاردة و${remaining} مهام متبقية.${first}`,
+      data: { type: 'daily', time: String(day.getTime()) },
+      android: {
+        channelId,
+        importance: AndroidImportance.DEFAULT,
+        category: AndroidCategory.REMINDER,
+        visibility: AndroidVisibility.PUBLIC,
+        sound: 'default',
+        pressAction: { id: 'default', launchActivity: 'default' },
+      },
+      ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
+    }, day.getTime()).catch(() => {});
   }
 }
 
@@ -438,7 +631,7 @@ const STRINGS = {
       ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
       ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
       ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
-      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. لو اخترت تسيب رقم تليفونك، بنحفظه عشان نبعت لك عروض BrainBox على واتساب، وتقدر تمسحه أي وقت من حسابك. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. رقم تليفونك مطلوب عند أول إعداد، وبنحفظه عشان نبعت لك ملخص اليوم وعروض BrainBox على واتساب، وتقدر تغيّره أي وقت من حسابك. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. لو فعّلت مزامنة جهات الاتصال، الأسماء والأرقام بتتقرأ على جهازك ومن حساب جوجل بتاعك بإذنك عشان زرار الاتصال والواتساب، وأي عميل جديد أو تعديل تحفظه بيرجع يتزامن على حساب جوجل بتاعك، ومفيش حاجة بتترفع على سيرفرنا. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
       ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
       ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
     ],
@@ -453,15 +646,68 @@ const STRINGS = {
     openAppSettings: 'فتح إعدادات التطبيق',
     offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
     offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
-    country: 'الدولة (لمواقيت الصلاة)',
+    country: 'الدولة (لمواقيت الصلاة) *',
     countryAuto: 'اتحددت تلقائيًا من جهازك، وتقدر تغيرها من الإعدادات.',
     todayPrayerTimes: 'مواقيت الصلاة النهاردة',
-    phone: 'رقم التليفون (اختياري)',
+    phone: 'رقم التليفون *',
     phonePh: '01xxxxxxxxx',
-    phoneDesc: 'سيب رقمك لو تحب توصلك عروض BrainBox على واتساب. اختياري تمامًا وتقدر تمسحه أي وقت.',
+    phoneDesc: 'رقمك هيوصل عليه ملخص اليوم وعروض BrainBox على واتساب، وتقدر تغيّره أي وقت من حسابك.',
+    phoneRequired: 'رقم التليفون والدولة شرط أساسي عشان تبدأ، ومش هتقدر تتخطاهم.',
+    phoneMissing: 'لازم تدخل رقم تليفون صحيح وتختار الدولة عشان تبدأ.',
     phoneSaved: 'اتحفظ رقمك، شكرًا!',
     phoneInvalid: 'اكتب رقم تليفون صحيح (أرقام بس، وممكن تبدأ بـ +).',
     savePhone: 'حفظ الرقم',
+    followUp: 'متابعة', followUpTitle: 'متابعة العميل',
+    followUpFor: (name) => `تعمل متابعة لـ«${name}» إمتى؟`,
+    followUpTomorrow: 'بكرة', followUpWeek: 'بعد أسبوع', followUpCustom: 'تاريخ تاني',
+    followUpDatePh: 'التاريخ: 10/1 أو 2027-01-10', followUpTimePh: 'الوقت 5:30 مساءً',
+    followUpSave: 'سجّل المتابعة', followUpSkip: 'مش دلوقتي',
+    followUpSaved: (when) => `اتسجلت المتابعة ${when} ✓`,
+    followUpBadDate: 'اكتب تاريخ صحيح زي 10/1.',
+    callBtn: 'اتصال', whatsappBtn: 'واتساب',
+    chooseContact: 'اختار العميل',
+    contactsTitle: 'مزامنة جهات الاتصال (اختياري)',
+    contactsInfo: 'المزامنة اختيارية، وهدفها إنك لو عملت مهمة أو موعد باسم عميل تقدر تتصل بيه أو تبعت له واتساب مباشرة من التطبيق. تقدر تزامن أرقام الجهاز و/أو جهات اتصال حساب جوجل (الجيميل) زي Truecaller، وأي عميل جديد أو تعديل تحفظه من التطبيق يرجع يتزامن على حساب جوجل بتاعك بإذنك. الأسماء والأرقام بتفضل على جهازك وحساب جوجل بتاعك ومش بتترفع على سيرفرنا.',
+    contactsDesc: 'زامن أرقام الجهاز وحساب جوجل عشان لو المهمة أو الموعد باسم عميل تقدر تكلمه أو تبعت له واتساب مباشرة من التطبيق، واحفظ عملاء جدد أو عدّل أرقامهم فترجع تتزامن على حساب جوجل. مفيش حاجة بتترفع على سيرفرنا.',
+    contactsEnable: 'تفعيل مزامنة جهات الاتصال',
+    contactsRefresh: 'تحديث جهات الاتصال',
+    contactsOn: (n) => `المزامنة شغالة • ${n} جهة اتصال على الجهاز`,
+    contactsOff: 'المزامنة مش مفعّلة',
+    contactsDenied: 'الإذن اترفض. تقدر تفعّله من إعدادات التطبيق في جهازك.',
+    googleContactsEnable: 'مزامنة جهات اتصال جوجل (الجيميل)',
+    googleContactsRefresh: 'تحديث جهات اتصال جوجل',
+    googleContactsOn: (n) => `جهات اتصال جوجل شغالة • ${n} جهة اتصال`,
+    googleContactsOff: 'جهات اتصال جوجل مش مفعّلة',
+    googleContactsFailed: 'مزامنة جوجل ما كملتش، حاول تاني.',
+    googleContactsApiOff: 'خدمة جهات اتصال جوجل (People API) لسه مش مفعّلة على مشروع التطبيق. فعّلها من Google Cloud Console وحاول تاني.',
+    googleContactsBusy: 'بنزامن جهات اتصال جوجل...',
+    saveContactTitle: 'حفظ عميل على جوجل',
+    contactNamePh: 'اسم العميل',
+    contactPhonePh: 'رقم العميل',
+    saveContactBtn: 'حفظ / تعديل على حساب جوجل',
+    saveContactNeedSync: 'فعّل مزامنة جهات اتصال جوجل الأول عشان تحفظ عليها.',
+    saveContactInvalid: 'اكتب اسم العميل ورقم صحيح.',
+    saveContactDone: 'اتحفظ العميل واتزامن على حساب جوجل ✓',
+    saveContactFailed: 'الحفظ على جوجل ما كملش، حاول تاني.',
+    dailySummary: 'ملخص اليوم',
+    dailySummaryDesc: 'إشعار كل يوم 8 الصبح بمواعيد ومهام اليوم.',
+    backupTitle: 'نسخة احتياطية (إيميل / Google Drive)',
+    backupDesc: 'هنجهز لك نسخة من مهامك ومواعيدك: تبعتها لنفسك على الإيميل، أو تحفظها ملف على Google Drive بتاعك بإذنك.',
+    backupBtn: 'ابعت نسخة احتياطية على إيميلي',
+    backupNoEmail: 'مفيش إيميل مسجل للحساب ده.',
+    backupFailed: 'مش قادرين نفتح تطبيق الإيميل على جهازك.',
+    driveBackupBtn: 'احفظ نسخة احتياطية على Google Drive',
+    driveBackupBusy: 'بنحفظ النسخة على Google Drive...',
+    driveBackupDone: (name) => `اتحفظت النسخة على Google Drive باسم ${name} ✓`,
+    driveBackupFailed: 'الحفظ على Google Drive ما كملش، حاول تاني.',
+    driveBackupApiOff: 'خدمة Google Drive API لسه مش مفعّلة على مشروع التطبيق. فعّلها من Google Cloud Console وحاول تاني.',
+    weeklyTitle: 'إحصائيات الأسبوع',
+    weeklyConfirmed: 'مواعيد اتأكدت',
+    weeklyFollowUps: 'متابعات',
+    weeklyTasksDone: 'مهام خلصت',
+    weeklyUpcoming: 'مواعيد جاية (7 أيام)',
+    weeklyApptsPerDay: 'المواعيد كل يوم',
+    weekDays: ['السبت', 'الأحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة'],
   },
   en: {
     slogan: 'Speak, and we will remind you',
@@ -551,7 +797,7 @@ const STRINGS = {
       ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
       ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
       ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
-      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. If you choose to leave your phone number, we store it to send you BrainBox offers on WhatsApp; you can delete it any time from your account. Your country is detected on your device to calculate prayer times locally. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Your phone number is required at first setup; we store it to send your daily summary and BrainBox offers on WhatsApp, and you can change it any time from your account. Your country is detected on your device to calculate prayer times locally. If you enable contacts sync, names and numbers are read on your device and from your Google account with your permission for the call/WhatsApp buttons, and any new or edited client you save syncs back to your Google account; nothing is uploaded to our server. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
       ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
       ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
     ],
@@ -566,15 +812,68 @@ const STRINGS = {
     openAppSettings: 'Open app settings',
     offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
     offlineSaved: 'Saved on your device; it will sync when you reconnect.',
-    country: 'Country (for prayer times)',
+    country: 'Country (for prayer times) *',
     countryAuto: 'Detected automatically from your device; change it in Settings.',
     todayPrayerTimes: "Today's prayer times",
-    phone: 'Phone number (optional)',
+    phone: 'Phone number *',
     phonePh: '+1xxxxxxxxxx',
-    phoneDesc: 'Leave your number if you would like BrainBox offers on WhatsApp. Fully optional; delete it any time.',
+    phoneDesc: 'Your daily summary and BrainBox offers will reach this number on WhatsApp. You can change it any time from your account.',
+    phoneRequired: 'Your phone number and country are required to start and cannot be skipped.',
+    phoneMissing: 'Enter a valid phone number and choose your country to start.',
     phoneSaved: 'Your number was saved, thank you!',
     phoneInvalid: 'Enter a valid phone number (digits only, may start with +).',
     savePhone: 'Save number',
+    followUp: 'Follow-up', followUpTitle: 'Client follow-up',
+    followUpFor: (name) => `When should we follow up with "${name}"?`,
+    followUpTomorrow: 'Tomorrow', followUpWeek: 'In a week', followUpCustom: 'Another date',
+    followUpDatePh: 'Date: 10/1 or 2027-01-10', followUpTimePh: 'Time 5:30 PM',
+    followUpSave: 'Save follow-up', followUpSkip: 'Not now',
+    followUpSaved: (when) => `Follow-up saved for ${when} ✓`,
+    followUpBadDate: 'Enter a valid date like 10/1.',
+    callBtn: 'Call', whatsappBtn: 'WhatsApp',
+    chooseContact: 'Choose the client',
+    contactsTitle: 'Contacts sync (optional)',
+    contactsInfo: 'Sync is optional. It lets you call or WhatsApp a client directly from a task or appointment named after them. You can sync device contacts and/or your Google (Gmail) account contacts, and any new or edited client you save in the app syncs back to your Google account with your permission. Names and numbers stay on your device and your Google account and are never uploaded to our server.',
+    contactsDesc: 'Sync device and Google account contacts so a task or appointment named after a client can call or WhatsApp them directly, and save new clients or edit numbers so they sync back to Google. Nothing is uploaded to our server.',
+    contactsEnable: 'Enable contacts sync',
+    contactsRefresh: 'Refresh contacts',
+    contactsOn: (n) => `Sync is on • ${n} contacts on this device`,
+    contactsOff: 'Sync is off',
+    contactsDenied: 'Permission was denied. You can enable it in your device app settings.',
+    googleContactsEnable: 'Sync Google (Gmail) contacts',
+    googleContactsRefresh: 'Refresh Google contacts',
+    googleContactsOn: (n) => `Google contacts on • ${n} contacts`,
+    googleContactsOff: 'Google contacts are off',
+    googleContactsFailed: 'Google sync did not finish, try again.',
+    googleContactsApiOff: 'The Google People API is not enabled yet for this app project. Enable it in Google Cloud Console and try again.',
+    googleContactsBusy: 'Syncing Google contacts...',
+    saveContactTitle: 'Save a client to Google',
+    contactNamePh: 'Client name',
+    contactPhonePh: 'Client number',
+    saveContactBtn: 'Save / edit on Google account',
+    saveContactNeedSync: 'Enable Google contacts sync first so we can save to it.',
+    saveContactInvalid: 'Enter the client name and a valid number.',
+    saveContactDone: 'Client saved and synced to your Google account ✓',
+    saveContactFailed: 'Saving to Google did not finish, try again.',
+    dailySummary: 'Daily summary',
+    dailySummaryDesc: "A notification every day at 8 AM with today's appointments and tasks.",
+    backupTitle: 'Backup (Email / Google Drive)',
+    backupDesc: 'We prepare a copy of your tasks and appointments: send it to yourself by email, or save it as a file on your Google Drive with your permission.',
+    backupBtn: 'Send a backup to my email',
+    backupNoEmail: 'No email is registered for this account.',
+    backupFailed: 'We could not open an email app on your device.',
+    driveBackupBtn: 'Save a backup to Google Drive',
+    driveBackupBusy: 'Saving the backup to Google Drive...',
+    driveBackupDone: (name) => `Backup saved to Google Drive as ${name} ✓`,
+    driveBackupFailed: 'Saving to Google Drive did not finish, try again.',
+    driveBackupApiOff: 'The Google Drive API is not enabled yet for this app project. Enable it in Google Cloud Console and try again.',
+    weeklyTitle: 'Weekly statistics',
+    weeklyConfirmed: 'Confirmed appointments',
+    weeklyFollowUps: 'Follow-ups',
+    weeklyTasksDone: 'Tasks completed',
+    weeklyUpcoming: 'Upcoming (7 days)',
+    weeklyApptsPerDay: 'Appointments per day',
+    weekDays: ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
   },
 };
 
@@ -611,7 +910,7 @@ function App() {
       if (v === 'en' || v === 'ar') setLanguage(v);
     }).catch(() => {});
     NetInfo.fetch().then((st) => { if (st && st.isConnected) mobileAds().initialize().catch(() => {}); }).catch(() => {});
-    AsyncStorage.getItem('brainbox-setup-v1')
+    AsyncStorage.getItem('brainbox-setup-v2')
       .then((v) => setSetupDone(Boolean(v)))
       .catch(() => setSetupDone(false));
     AsyncStorage.getItem('brainbox-theme').then((v) => { if (v) setIsDark(v === 'dark'); }).catch(() => {});
@@ -620,6 +919,7 @@ function App() {
       setCountryCode(v && COUNTRIES.some((c) => c.code === v) ? v : detectCountryCode());
     }).catch(() => setCountryCode(detectCountryCode()));
     AsyncStorage.getItem('brainbox-phone').then((v) => { if (v) setPhoneInput(v); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-daily-summary').then((v) => { if (v) setDailySummary(v === '1'); }).catch(() => {});
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
   const [countryCode, setCountryCode] = useState(() => detectCountryCode());
@@ -627,6 +927,24 @@ function App() {
   const [phone, setPhone] = useState(''); // saved in Firestore profile
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneNotice, setPhoneNotice] = useState('');
+  const [dailySummary, setDailySummary] = useState(true);
+  const [contactsList, setContactsList] = useState([]);
+  const [contactsGranted, setContactsGranted] = useState(false);
+  const [contactsNotice, setContactsNotice] = useState('');
+  const [googleContactsList, setGoogleContactsList] = useState([]);
+  const [googleContactsOn, setGoogleContactsOn] = useState(false);
+  const [googleContactsBusy, setGoogleContactsBusy] = useState(false);
+  const [googleContactsNotice, setGoogleContactsNotice] = useState('');
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactPhone, setNewContactPhone] = useState('');
+  const [driveBackupBusy, setDriveBackupBusy] = useState(false);
+  const [driveBackupNotice, setDriveBackupNotice] = useState('');
+  const allContacts = mergeContacts(contactsList, googleContactsList);
+  const [contactPicker, setContactPicker] = useState(null); // {matches, action}
+  const [followUpFor, setFollowUpFor] = useState(null); // {title}
+  const [followUpChoice, setFollowUpChoice] = useState('tomorrow'); // tomorrow|week|custom
+  const [followUpDateInput, setFollowUpDateInput] = useState('');
+  const [followUpTimeInput, setFollowUpTimeInput] = useState('');
   const [isOnline, setIsOnline] = useState(true);
   const isOnlineRef = useRef(true);
   useEffect(() => {
@@ -826,6 +1144,7 @@ function App() {
 
   // تأكيد: close the alarm and mark the appointment confirmed.
   const confirmAlarm = async () => {
+    const confirmedTitle = activeAlarm ? activeAlarm.title : '';
     if (activeAlarm && activeAlarm.appointmentId) {
       await updateDoc(doc(db, 'appointments', activeAlarm.appointmentId), {
         confirmed: true,
@@ -833,6 +1152,8 @@ function App() {
       }).catch(() => {});
     }
     await closeAlarm();
+    // After confirming a visit/appointment, offer a client follow-up.
+    if (confirmedTitle) openFollowUp(confirmedTitle);
   };
 
   // تأجيل: re-fire the full-screen alarm after the chosen minutes.
@@ -878,11 +1199,382 @@ function App() {
     return () => sub.remove();
   }, [prayerAlerts, countryCode, language]);
 
-  // Optional phone number for WhatsApp offers. Stored locally first (the
+
+  const changeDailySummary = (on) => {
+    setDailySummary(on);
+    AsyncStorage.setItem('brainbox-daily-summary', on ? '1' : '0').catch(() => {});
+  };
+  // Morning summary: reschedule whenever the data it summarizes changes.
+  useEffect(() => {
+    if (!user) return undefined;
+    const run = () => rescheduleDailySummary({
+      enabled: dailySummary && notifsEnabled, appointments, tasks, lang: language,
+    }).catch(() => {});
+    run();
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') run(); });
+    return () => sub.remove();
+  }, [user, dailySummary, notifsEnabled, appointments, tasks, language]);
+
+  // ---- Contacts sync (on-device only, optional, never blocks entry) ----
+  const loadContacts = async (request) => {
+    try {
+      let perm = await Contacts.getPermissionsAsync();
+      if (!perm.granted && request) perm = await Contacts.requestPermissionsAsync();
+      setContactsGranted(Boolean(perm.granted));
+      if (!perm.granted) {
+        if (request) setContactsNotice(t.contactsDenied);
+        return;
+      }
+      const { data } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
+      });
+      const rows = (data || [])
+        .map((c) => ({
+          id: c.id,
+          name: c.name || '',
+          numbers: (c.phoneNumbers || []).map((p) => p.number || p.digits || '').filter(Boolean),
+        }))
+        .filter((c) => c.name && c.numbers.length);
+      setContactsList(rows);
+      setContactsNotice('');
+    } catch (e) {}
+  };
+  // If permission was already granted, load silently on launch (no prompt).
+  useEffect(() => { loadContacts(false); }, []);
+
+
+  // ---- Google Contacts sync (optional; never blocks entry) ----
+  const cacheGoogleContacts = async (rows) => {
+    setGoogleContactsList(rows);
+    try { await AsyncStorage.setItem(GOOGLE_CONTACTS_CACHE_KEY, JSON.stringify(rows)); } catch (e) {}
+  };
+  // Access token for People API. interactive=true may show Google account
+  // picker + consent for the contacts scope; false stays silent.
+  const googleAccessToken = async (interactive, scopes) => {
+    if (!GOOGLE_CONFIGURED) throw new Error('google-not-configured');
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: interactive });
+    if (!GoogleSignin.hasPreviousSignIn()) {
+      if (!interactive) throw new Error('no-google-signin');
+      await GoogleSignin.signIn();
+    } else if (!interactive) {
+      try { await GoogleSignin.signInSilently(); } catch (e) {}
+    }
+    if (interactive) {
+      const granted = await GoogleSignin.addScopes({ scopes });
+      if (!granted) throw new Error('scope-cancelled');
+    }
+    const tokens = await GoogleSignin.getTokens();
+    if (!tokens || !tokens.accessToken) throw new Error('no-access-token');
+    return tokens.accessToken;
+  };
+  const peopleErrorNotice = (e) => {
+    const msg = JSON.stringify((e && e.body) || '');
+    if (e && e.status === 403 && /SERVICE_DISABLED|has not been used|disabled/i.test(msg)) {
+      return t.googleContactsApiOff;
+    }
+    return t.googleContactsFailed;
+  };
+  const syncGoogleContacts = async (interactive) => {
+    if (googleContactsBusy) return;
+    setGoogleContactsBusy(true);
+    if (interactive) setGoogleContactsNotice(t.googleContactsBusy);
+    try {
+      let token = await googleAccessToken(interactive, [GOOGLE_CONTACTS_SCOPE]);
+      let rows;
+      try {
+        rows = await fetchGoogleContacts(token);
+      } catch (e) {
+        if (e && e.status === 401) {
+          await GoogleSignin.clearCachedAccessToken(token).catch(() => {});
+          token = await googleAccessToken(interactive, [GOOGLE_CONTACTS_SCOPE]);
+          rows = await fetchGoogleContacts(token);
+        } else throw e;
+      }
+      await cacheGoogleContacts(rows);
+      setGoogleContactsOn(true);
+      try { await AsyncStorage.setItem(GOOGLE_CONTACTS_ENABLED_KEY, '1'); } catch (e) {}
+      setGoogleContactsNotice('');
+    } catch (e) {
+      if (interactive && e && e.code !== statusCodes.SIGN_IN_CANCELLED) {
+        setGoogleContactsNotice(peopleErrorNotice(e));
+      } else if (interactive) {
+        setGoogleContactsNotice('');
+      }
+    } finally {
+      setGoogleContactsBusy(false);
+    }
+  };
+  // Restore cached Google contacts on launch; if sync was enabled, try a
+  // silent refresh (no prompt) so edits made elsewhere come back too.
+  useEffect(() => {
+    (async () => {
+      try {
+        const [cached, enabled] = await Promise.all([
+          AsyncStorage.getItem(GOOGLE_CONTACTS_CACHE_KEY),
+          AsyncStorage.getItem(GOOGLE_CONTACTS_ENABLED_KEY),
+        ]);
+        if (cached) {
+          const rows = JSON.parse(cached);
+          if (Array.isArray(rows)) setGoogleContactsList(rows);
+        }
+        if (enabled === '1') {
+          setGoogleContactsOn(true);
+          syncGoogleContacts(false);
+        }
+      } catch (e) {}
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Save a new client to the user's Google account, or edit the number of
+  // an existing Google contact with the same name. Writes back via People
+  // API so it syncs to Gmail/Google Contacts everywhere.
+  const saveContactToGoogle = async () => {
+    const name = newContactName.trim();
+    const phone = newContactPhone.trim();
+    if (!googleContactsOn) { setGoogleContactsNotice(t.saveContactNeedSync); return; }
+    if (!name || !/^\+?[0-9\s-]{7,17}$/.test(phone)) {
+      setGoogleContactsNotice(t.saveContactInvalid);
+      return;
+    }
+    setGoogleContactsBusy(true);
+    setGoogleContactsNotice(t.googleContactsBusy);
+    try {
+      const token = await googleAccessToken(true, [GOOGLE_CONTACTS_SCOPE]);
+      const existing = googleContactsList.find(
+        (c) => c.resourceName && normalizeNameForMatch(c.name) === normalizeNameForMatch(name)
+      );
+      let saved;
+      if (existing) {
+        const body = await peopleApi(
+          token,
+          `${existing.resourceName}:updateContact?updatePersonFields=names,phoneNumbers`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              etag: existing.etag,
+              names: [{ unstructuredName: name }],
+              phoneNumbers: [{ value: phone }],
+            }),
+          }
+        );
+        saved = personToContact(body) || { ...existing, name, numbers: [phone] };
+      } else {
+        const body = await peopleApi(token, 'people:createContact', {
+          method: 'POST',
+          body: JSON.stringify({
+            names: [{ unstructuredName: name }],
+            phoneNumbers: [{ value: phone }],
+          }),
+        });
+        saved = personToContact(body) || {
+          id: `google-${normalizeNameForMatch(name)}`, resourceName: '', etag: '',
+          name, numbers: [phone], source: 'google',
+        };
+      }
+      const next = mergeContacts(
+        [],
+        [saved, ...googleContactsList.filter((c) => contactKey(c) !== contactKey(saved)
+          && normalizeNameForMatch(c.name) !== normalizeNameForMatch(name))]
+      );
+      await cacheGoogleContacts(next);
+      setNewContactName('');
+      setNewContactPhone('');
+      setGoogleContactsNotice(t.saveContactDone);
+    } catch (e) {
+      setGoogleContactsNotice(
+        e && e.code === statusCodes.SIGN_IN_CANCELLED ? '' : peopleErrorNotice(e) === t.googleContactsApiOff
+          ? t.googleContactsApiOff : t.saveContactFailed
+      );
+    } finally {
+      setGoogleContactsBusy(false);
+    }
+  };
+
+  const openContactAction = (contact, action) => {
+    const number = contact && contact.numbers && contact.numbers[0];
+    if (!number) return;
+    setContactPicker(null);
+    if (action === 'whatsapp') {
+      Linking.openURL(`https://wa.me/${intlDigits(number)}`).catch(() => {});
+    } else {
+      Linking.openURL(`tel:${String(number).replace(/[^0-9+]/g, '')}`).catch(() => {});
+    }
+  };
+  const contactAction = (title, action) => {
+    const matches = matchContacts(title, allContacts);
+    if (!matches.length) return;
+    if (matches.length === 1) openContactAction(matches[0], action);
+    else setContactPicker({ matches, action });
+  };
+  // Call / WhatsApp chips shown on a task/appointment whose title names a
+  // contact. Nothing renders when contacts are off or no name matches.
+  const contactButtons = (title) => {
+    if ((!contactsGranted && !googleContactsOn) || !allContacts.length) return null;
+    const matches = matchContacts(title, allContacts);
+    if (!matches.length) return null;
+    const chip = (action, icon, label, color) => (
+      <TouchableOpacity key={action} onPress={() => contactAction(title, action)}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: color, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 }}>
+        <Ionicons name={icon} size={15} color={color} />
+        <Text style={{ color, fontWeight: '800', fontSize: 12.5 }}>{label}</Text>
+      </TouchableOpacity>
+    );
+    return (
+      <View style={{ flexDirection: rowDir, gap: 8, marginTop: 8 }}>
+        {chip('call', 'call-outline', t.callBtn, GOLD)}
+        {chip('whatsapp', 'logo-whatsapp', t.whatsappBtn, '#25D366')}
+      </View>
+    );
+  };
+
+
+  // Google (Gmail) contacts sync + save/edit client back to Google.
+  // Shown in first setup and Settings, inside the contacts card.
+  const googleContactsSection = () => (
+    <View style={{ marginTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(245,184,46,0.25)', paddingTop: 12 }}>
+      <Text style={{ color: googleContactsOn ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align }}>
+        {googleContactsOn ? t.googleContactsOn(googleContactsList.length) : t.googleContactsOff}
+      </Text>
+      <TouchableOpacity
+        onPress={() => syncGoogleContacts(true)}
+        disabled={googleContactsBusy}
+        style={[styles.goldBtn, { marginTop: 10, paddingVertical: 10, opacity: googleContactsBusy ? 0.6 : 1 }]}
+      >
+        <Text style={styles.goldBtnText}>
+          {googleContactsOn ? t.googleContactsRefresh : t.googleContactsEnable}
+        </Text>
+      </TouchableOpacity>
+      <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginTop: 16, marginBottom: 8 }}>
+        {t.saveContactTitle}
+      </Text>
+      <TextInput
+        value={newContactName}
+        onChangeText={setNewContactName}
+        placeholder={t.contactNamePh}
+        placeholderTextColor={muted}
+        style={[styles.input, { color: fg, textAlign: align, marginBottom: 8 }]}
+      />
+      <TextInput
+        value={newContactPhone}
+        onChangeText={setNewContactPhone}
+        placeholder={t.contactPhonePh}
+        placeholderTextColor={muted}
+        keyboardType="phone-pad"
+        style={[styles.input, { color: fg, textAlign: align, marginBottom: 8 }]}
+      />
+      <TouchableOpacity
+        onPress={saveContactToGoogle}
+        disabled={googleContactsBusy}
+        style={[styles.goldBtn, { paddingVertical: 10, opacity: googleContactsBusy ? 0.6 : 1 }]}
+      >
+        <Text style={styles.goldBtnText}>{t.saveContactBtn}</Text>
+      </TouchableOpacity>
+      {!!googleContactsNotice && (
+        <Text style={{
+          color: googleContactsNotice === t.saveContactDone ? '#10B981' : '#EF4444',
+          fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8,
+        }}>
+          {googleContactsNotice}
+        </Text>
+      )}
+    </View>
+  );
+
+  // ---- Client follow-up ----
+  const followUpTitleFor = (title) => {
+    const clean = String(title || '').replace(/^[⏰\s]+/, '').trim();
+    if (/^متابعة/.test(clean)) return clean;
+    const name = clean.replace(/^(زيارة|موعد|معاد|اجتماع)\s+(مع\s+)?/, '').trim();
+    return name ? `متابعة ${name}` : clean;
+  };
+  const openFollowUp = (title) => {
+    setFollowUpChoice('tomorrow');
+    setFollowUpDateInput('');
+    setFollowUpTimeInput(formatTime12('09:00', language));
+    setFollowUpFor({ title: followUpTitleFor(title) });
+  };
+  // Shared appointment creation (voice/manual save + follow-ups): same
+  // Firestore fields as before, reminders 30/5 min before + full-screen
+  // alarm at the time. No schema change, so rules stay as they are.
+  const createAppointment = async (title, trigger) => {
+    if (!user) return null;
+    trigger.setSeconds(0, 0);
+    const time24 = `${String(trigger.getHours()).padStart(2, '0')}:${String(trigger.getMinutes()).padStart(2, '0')}`;
+    const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const dayOffset = Math.max(0, Math.round((startOf(trigger) - startOf(new Date())) / 86400000));
+    const apptRef = doc(collection(db, 'appointments'));
+    setDoc(apptRef, {
+      uid: user.uid, title, time24, time: time24,
+      period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
+      location: '', dayOffset, createdAt: serverTimestamp()
+    }).catch(() => {});
+    if (!isOnlineRef.current) setNotice(t.offlineSaved);
+    if (notifsEnabled && trigger.getTime() > Date.now()) {
+      const at = trigger.getTime();
+      const nowMs = Date.now();
+      for (const mins of [30, 5]) {
+        const when = at - mins * 60000;
+        if (when > nowMs) {
+          await scheduleReminderNotification({
+            title: `⏰ ${title}`,
+            body: t.reminderBefore(mins, formatTime12(trigger, language)),
+            timestamp: when,
+            data: { title, appointmentId: apptRef.id },
+          });
+        }
+      }
+      await scheduleAlarmNotification({
+        title: `⏰ ${title}`,
+        body: t.notifBody(formatTime12(trigger, language)),
+        timestamp: at,
+        data: { title, appointmentId: apptRef.id },
+      });
+    }
+    return apptRef.id;
+  };
+  const parseTimeInput = (value, fallbackHour) => {
+    const tm = /^(\d{1,2}):([0-5]\d)\s*(صباحًا|صباحا|مساءً|مساء|AM|PM|am|pm)?$/.exec(String(value || '').trim());
+    if (!tm) return { hour: fallbackHour, minute: 0 };
+    let hh = parseInt(tm[1], 10);
+    const marker = tm[3] || '';
+    if (/مساء|PM|pm/.test(marker) && hh < 12) hh += 12;
+    if (/صباح|AM|am/.test(marker) && hh === 12) hh = 0;
+    return { hour: hh <= 23 ? hh : fallbackHour, minute: parseInt(tm[2], 10) };
+  };
+  const saveFollowUp = async () => {
+    if (!followUpFor || !user) return;
+    const { hour, minute } = parseTimeInput(followUpTimeInput, 9);
+    const trigger = new Date();
+    if (followUpChoice === 'custom') {
+      const raw = followUpDateInput.trim();
+      let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(raw);
+      if (m) trigger.setFullYear(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+      else {
+        m = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(raw);
+        if (!m) { setNotice(t.followUpBadDate); return; }
+        const year = m[3] ? (m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10)) : trigger.getFullYear();
+        trigger.setFullYear(year, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+        if (trigger.getTime() < Date.now() - 86400000 && !m[3]) trigger.setFullYear(year + 1);
+      }
+    } else {
+      trigger.setDate(trigger.getDate() + (followUpChoice === 'week' ? 7 : 1));
+    }
+    trigger.setHours(hour, minute, 0, 0);
+    if (trigger.getTime() <= Date.now()) trigger.setDate(trigger.getDate() + 1);
+    await createAppointment(followUpFor.title, trigger);
+    const whenLabel = `${trigger.getDate()}/${trigger.getMonth() + 1} • ${formatTime12(trigger, language)}`;
+    setFollowUpFor(null);
+    setNotice(t.followUpSaved(whenLabel));
+    setActiveTab('appointments');
+  };
+
+  // Phone number (required at first setup) for the WhatsApp daily summary and offers. Stored locally first (the
   // setup screen runs before sign-in), then saved to the Firestore
   // profile as soon as the user is signed in; editable in Account.
   const normalizePhone = (v) => String(v || '').replace(/[\s\-()]/g, '');
   const validPhone = (v) => v === '' || /^\+?[0-9]{7,15}$/.test(v);
+  // First setup: phone + country are mandatory and cannot be skipped.
+  const requiredPhoneValid = (v) => /^\+?[0-9]{7,15}$/.test(normalizePhone(v));
   const savePhone = async () => {
     const value = normalizePhone(phoneInput);
     if (!validPhone(value)) { setPhoneNotice(t.phoneInvalid); return; }
@@ -893,6 +1585,104 @@ function App() {
       setPhone(value);
     }
     setPhoneNotice(t.phoneSaved);
+  };
+
+  // Email backup without a server: compose a plain-text copy of the
+  // user's tasks + appointments and open the mail app (mailto) addressed
+  // to their registered email; they press send themselves. Limit: the
+  // backup is text in the email body (no attachment/restore yet).
+  const sendEmailBackup = async () => {
+    const to = user && user.email;
+    if (!to) { Alert.alert(t.backupTitle, t.backupNoEmail); return; }
+    const stamp = new Date().toLocaleString(isRTL ? 'ar-EG' : 'en-GB');
+    const apptLines = [...appointments]
+      .map((ap) => ({ ap, when: appointmentDate(ap) }))
+      .sort((a, b) => a.when - b.when)
+      .map(({ ap, when }) => `- ${ap.title} | ${when.toLocaleDateString(isRTL ? 'ar-EG' : 'en-GB')} ${formatTime12(when, language)}${ap.confirmed ? ' ✓' : ''}`);
+    const taskLines = tasks.map((tk) => `- [${tk.completed ? 'x' : ' '}] ${tk.title}`);
+    const body = [
+      `BrainBox backup - ${stamp}`,
+      '',
+      `${t.appointments} (${appointments.length}):`,
+      ...(apptLines.length ? apptLines : ['-']),
+      '',
+      `${t.tasks} (${tasks.length}):`,
+      ...(taskLines.length ? taskLines : ['-']),
+    ].join('\n');
+    const url = `mailto:${to}?subject=${encodeURIComponent(`BrainBox backup ${stamp}`)}&body=${encodeURIComponent(body)}`;
+    try { await Linking.openURL(url); } catch (e) { Alert.alert(t.backupTitle, t.backupFailed); }
+  };
+
+
+  // Google Drive backup: upload a JSON file of tasks + appointments to
+  // the user's own Drive (drive.file scope: app can only see files it
+  // created). Nothing goes to our server.
+  const saveDriveBackup = async () => {
+    if (driveBackupBusy) return;
+    if (!isOnlineRef.current) { setDriveBackupNotice(t.offlineNeedNet); return; }
+    setDriveBackupBusy(true);
+    setDriveBackupNotice(t.driveBackupBusy);
+    try {
+      const token = await googleAccessToken(true, [GOOGLE_DRIVE_FILE_SCOPE]);
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const fileName = `BrainBox-backup-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+      const payload = {
+        app: 'BrainBox',
+        exportedAt: now.toISOString(),
+        appointments: [...appointments]
+          .map((ap) => ({ ap, when: appointmentDate(ap) }))
+          .sort((a, b) => a.when - b.when)
+          .map(({ ap, when }) => ({
+            title: ap.title,
+            dateTime: when.toISOString(),
+            time12: formatTime12(when, language),
+            confirmed: Boolean(ap.confirmed),
+          })),
+        tasks: tasks.map((tk) => ({ title: tk.title, completed: Boolean(tk.completed) })),
+      };
+      const boundary = 'brainbox-backup-boundary';
+      const body = [
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        JSON.stringify({ name: fileName, mimeType: 'application/json' }),
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        JSON.stringify(payload, null, 2),
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+      const res = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body,
+        }
+      );
+      let resBody = null;
+      try { resBody = await res.json(); } catch (e) {}
+      if (!res.ok) {
+        const err = new Error(`drive-api-${res.status}`);
+        err.status = res.status;
+        err.body = resBody;
+        throw err;
+      }
+      setDriveBackupNotice(t.driveBackupDone((resBody && resBody.name) || fileName));
+    } catch (e) {
+      const msg = JSON.stringify((e && e.body) || '');
+      if (e && e.code === statusCodes.SIGN_IN_CANCELLED) setDriveBackupNotice('');
+      else if (e && e.status === 403 && /SERVICE_DISABLED|has not been used|disabled/i.test(msg)) {
+        setDriveBackupNotice(t.driveBackupApiOff);
+      } else setDriveBackupNotice(t.driveBackupFailed);
+    } finally {
+      setDriveBackupBusy(false);
+    }
   };
 
   // Essential-permission status for the first-run setup (background +
@@ -951,11 +1741,15 @@ function App() {
   };
   const finishSetup = async () => {
     const setupPhone = normalizePhone(phoneInput);
-    if (validPhone(setupPhone)) {
-      setPhoneInput(setupPhone);
-      AsyncStorage.setItem('brainbox-phone', setupPhone).catch(() => {});
+    if (!requiredPhoneValid(setupPhone) || !COUNTRIES.some((c) => c.code === countryCode)) {
+      setPhoneNotice(t.phoneMissing);
+      return;
     }
-    await AsyncStorage.setItem('brainbox-setup-v1', new Date().toISOString()).catch(() => {});
+    setPhoneInput(setupPhone);
+    setPhoneNotice('');
+    AsyncStorage.setItem('brainbox-phone', setupPhone).catch(() => {});
+    AsyncStorage.setItem('brainbox-country', countryCode).catch(() => {});
+    await AsyncStorage.setItem('brainbox-setup-v2', new Date().toISOString()).catch(() => {});
     setSetupDone(true);
     // Automatic, in the background: the system notification dialog is the
     // one consent Android forces; everything else is already declared in
@@ -1223,56 +2017,14 @@ function App() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true }).catch(() => {});
     if (aiPreview.kind === 'appointment') {
-      let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
+      const trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
       // Accept both 24-hour (17:30) and 12-hour (5:30 مساءً / 5:30 PM) input.
-      const tm = /^(\d{1,2}):([0-5]\d)\s*(صباحًا|صباحا|مساءً|مساء|AM|PM|am|pm)?$/.exec((aiPreview.time24 || '').trim());
-      if (tm) {
-        let hh = parseInt(tm[1], 10);
-        const marker = tm[3] || '';
-        if (/مساء|PM|pm/.test(marker) && hh < 12) hh += 12;
-        if (/صباح|AM|am/.test(marker) && hh === 12) hh = 0;
-        if (hh <= 23) trigger.setHours(hh, parseInt(tm[2], 10), 0, 0);
+      if ((aiPreview.time24 || '').trim()) {
+        const { hour, minute } = parseTimeInput(aiPreview.time24, trigger.getHours());
+        trigger.setHours(hour, minute, 0, 0);
       }
-      // Fire exactly at the start of the displayed minute — never a
-      // minute (or seconds) early.
-      trigger.setSeconds(0, 0);
-      const time24 = `${String(trigger.getHours()).padStart(2, '0')}:${String(trigger.getMinutes()).padStart(2, '0')}`;
-      const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      const dayOffset = Math.max(0, Math.round((startOf(trigger) - startOf(new Date())) / 86400000));
-      // Generate the id locally and don't await the server: offline, the
-      // write queues in Firestore and syncs on reconnect, while reminders
-      // are scheduled right away from the local id.
-      const apptRef = doc(collection(db, 'appointments'));
-      setDoc(apptRef, {
-        uid: user.uid, title, time24, time: time24,
-        period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
-        location: '', dayOffset, createdAt: serverTimestamp()
-      }).catch(() => {});
-      if (!isOnlineRef.current) setNotice(t.offlineSaved);
-      if (notifsEnabled && trigger.getTime() > Date.now()) {
-        const at = trigger.getTime();
-        const nowMs = Date.now();
-        // Normal reminders 30 and 5 minutes before (only if still ahead),
-        // then the full-screen alarm exactly at the appointment time.
-        // All use exact alarms, so none of them fires before its time.
-        for (const mins of [30, 5]) {
-          const when = at - mins * 60000;
-          if (when > nowMs) {
-            await scheduleReminderNotification({
-              title: `⏰ ${title}`,
-              body: t.reminderBefore(mins, formatTime12(trigger, language)),
-              timestamp: when,
-              data: { title, appointmentId: apptRef.id },
-            });
-          }
-        }
-        await scheduleAlarmNotification({
-          title: `⏰ ${title}`,
-          body: t.notifBody(formatTime12(trigger, language)),
-          timestamp: at,
-          data: { title, appointmentId: apptRef.id },
-        });
-      }
+      // Fire exactly at the start of the displayed minute — never early.
+      await createAppointment(title, trigger);
       setActiveTab('appointments');
     } else {
       const taskRef = doc(collection(db, 'tasks'));
@@ -1367,6 +2119,72 @@ function App() {
                 <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
                   {isRTL ? `${c.nameAr} — ${c.cityAr}` : `${c.nameEn} — ${c.cityEn}`}
                 </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+
+
+  const followUpModal = (
+    <Modal visible={!!followUpFor} transparent animationType="slide" onRequestClose={() => setFollowUpFor(null)}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.card, { backgroundColor: card, width: '100%', padding: 18 }]}>
+          <Text style={{ color: GOLD, fontWeight: '900', fontSize: 18, textAlign: align }}>{t.followUpTitle}</Text>
+          <Text style={{ color: fg, fontWeight: '700', fontSize: 15, textAlign: align, marginTop: 6 }}>
+            {followUpFor ? t.followUpFor(followUpFor.title.replace(/^متابعة\s+/, '')) : ''}
+          </Text>
+          <View style={[styles.optionRow, { flexDirection: rowDir, marginTop: 14 }]}>
+            {[
+              { id: 'tomorrow', label: t.followUpTomorrow },
+              { id: 'week', label: t.followUpWeek },
+              { id: 'custom', label: t.followUpCustom },
+            ].map((o) => (
+              <TouchableOpacity key={o.id} onPress={() => setFollowUpChoice(o.id)}
+                style={[styles.optionChip, { backgroundColor: bg }, followUpChoice === o.id && styles.optionChipActive]}>
+                <Text style={{ color: followUpChoice === o.id ? '#000' : fg, fontWeight: '800' }}>{o.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {followUpChoice === 'custom' && (
+            <TextInput value={followUpDateInput} onChangeText={setFollowUpDateInput}
+              placeholder={t.followUpDatePh} placeholderTextColor="#7A7264"
+              style={[styles.input, { color: fg, textAlign: align, marginTop: 12 }]} />
+          )}
+          <TextInput value={followUpTimeInput} onChangeText={setFollowUpTimeInput}
+            placeholder={t.followUpTimePh} placeholderTextColor="#7A7264"
+            style={[styles.input, { color: fg, textAlign: align, marginTop: 12 }]} />
+          <TouchableOpacity onPress={saveFollowUp} style={[styles.goldBtn, { width: '100%', marginTop: 6 }]}>
+            <Text style={styles.goldBtnText}>{t.followUpSave}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setFollowUpFor(null)} style={{ alignItems: 'center', marginTop: 12 }}>
+            <Text style={{ color: muted, fontWeight: '800' }}>{t.followUpSkip}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+
+  const contactPickerModal = (
+    <Modal visible={!!contactPicker} transparent animationType="slide" onRequestClose={() => setContactPicker(null)}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '80%', padding: 18 }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
+            <TouchableOpacity onPress={() => setContactPicker(null)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.chooseContact}</Text>
+          </View>
+          <ScrollView>
+            {(contactPicker ? contactPicker.matches : []).map((c) => (
+              <TouchableOpacity key={c.id || c.name} onPress={() => openContactAction(c, contactPicker.action)}
+                style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
+                <Ionicons name={contactPicker && contactPicker.action === 'whatsapp' ? 'logo-whatsapp' : 'call-outline'}
+                  size={22} color={contactPicker && contactPicker.action === 'whatsapp' ? '#25D366' : GOLD} />
+                <View style={{ flex: 1, marginHorizontal: 10 }}>
+                  <Text style={{ color: fg, fontWeight: '800', fontSize: 15, textAlign: align }}>{c.name}</Text>
+                  <Text style={{ color: muted, fontWeight: '600', fontSize: 13, textAlign: align, marginTop: 2 }}>{c.numbers[0]}</Text>
+                </View>
               </TouchableOpacity>
             ))}
           </ScrollView>
@@ -1473,6 +2291,39 @@ function App() {
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.micPerm}</Text>
           {permRow('mic-outline', t.micPerm, t.micPermDesc, permStatus.mic, requestMicPerm)}
 
+
+          <TouchableOpacity onPress={() => changeDailySummary(!dailySummary)}
+            style={[styles.card, styles.listCard, { backgroundColor: card }]}>
+            <Ionicons name={dailySummary ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
+            <View style={{ flex: 1, marginHorizontal: 10 }}>
+              <Text style={{ color: fg, fontWeight: '800', fontSize: 15, textAlign: align }}>{t.dailySummary}</Text>
+              <Text style={{ color: muted, fontWeight: '600', fontSize: 13, textAlign: align, marginTop: 2 }}>{t.dailySummaryDesc}</Text>
+            </View>
+          </TouchableOpacity>
+
+          <View style={{ flexDirection: rowDir, alignItems: 'center', marginTop: 18 }}>
+            <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align, marginTop: 0, flex: 1 }]}>{t.contactsTitle}</Text>
+            <TouchableOpacity onPress={() => Alert.alert(t.contactsTitle, t.contactsInfo)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ paddingHorizontal: 6 }}>
+              <Ionicons name="information-circle-outline" size={22} color={GOLD} />
+            </TouchableOpacity>
+          </View>
+          <View style={[styles.card, { backgroundColor: card, padding: 14 }]}>
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 21, textAlign: align }}>
+              {t.contactsDesc}
+            </Text>
+            <Text style={{ color: contactsGranted ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 8 }}>
+              {contactsGranted ? t.contactsOn(contactsList.length) : t.contactsOff}
+            </Text>
+            <TouchableOpacity onPress={() => loadContacts(true)} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
+              <Text style={styles.goldBtnText}>{contactsGranted ? t.contactsRefresh : t.contactsEnable}</Text>
+            </TouchableOpacity>
+            {!!contactsNotice && (
+              <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8 }}>{contactsNotice}</Text>
+            )}
+            {googleContactsSection()}
+          </View>
+
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
           <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
@@ -1494,19 +2345,24 @@ function App() {
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.phone}</Text>
           <View style={[styles.card, { backgroundColor: '#14110A', padding: 14 }]}>
-            <TextInput value={phoneInput} onChangeText={setPhoneInput} placeholder={t.phonePh}
+            <TextInput value={phoneInput} onChangeText={(v) => { setPhoneInput(v); setPhoneNotice(''); }} placeholder={t.phonePh}
               placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
               style={[styles.input, { color: '#FFFFFF', textAlign: align, marginBottom: 6 }]} />
             <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align }}>{t.phoneDesc}</Text>
+            <Text style={{ color: GOLD, fontWeight: '800', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 4 }}>{t.phoneRequired}</Text>
             {!!phoneNotice && (
-              <Text style={{ color: GOLD, fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 6 }}>{phoneNotice}</Text>
+              <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 6 }}>{phoneNotice}</Text>
             )}
           </View>
 
           <TouchableOpacity onPress={finishSetup}
-            style={[styles.goldBtn, { marginTop: 16 }]}>
+            disabled={!requiredPhoneValid(phoneInput) || !COUNTRIES.some((c) => c.code === countryCode)}
+            style={[styles.goldBtn, { marginTop: 16, opacity: (requiredPhoneValid(phoneInput) && COUNTRIES.some((c) => c.code === countryCode)) ? 1 : 0.45 }]}>
             <Text style={styles.goldBtnText}>{t.setupStart}</Text>
           </TouchableOpacity>
+          {(!requiredPhoneValid(phoneInput) || !COUNTRIES.some((c) => c.code === countryCode)) && (
+            <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 13, textAlign: 'center', marginTop: 8 }}>{t.phoneMissing}</Text>
+          )}
         </ScrollView>
         {alarmModal}
         {countryPickerModal}
@@ -1580,6 +2436,29 @@ function App() {
   const remainingTasks = tasks.filter(t => !t.completed).length;
   const completedTasks = tasks.filter(t => t.completed).length;
   const completionRate = tasks.length ? Math.round((completedTasks / tasks.length) * 100) : 0;
+  // Weekly statistics: current week Saturday..Friday.
+  const weekStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 1) % 7)); return d; })();
+  const weekEnd = new Date(weekStart.getTime() + 7 * 86400000);
+  const inWeek = (date) => date >= weekStart && date < weekEnd;
+  const tsDate = (ts) => (ts && typeof ts.seconds === 'number' ? new Date(ts.seconds * 1000) : null);
+  const weeklyConfirmed = appointments.filter((ap) => ap.confirmed
+    && inWeek(tsDate(ap.confirmedAt) || appointmentDate(ap))).length;
+  const weeklyFollowUps = appointments.filter((ap) => /متابعة|follow-?up/i.test(String(ap.title || ''))
+    && inWeek(appointmentDate(ap))).length;
+  const weeklyTasksDone = tasks.filter((tk) => tk.completed
+    && inWeek(tsDate(tk.completedAt) || tsDate(tk.createdAt) || new Date(0))).length;
+  const weeklyUpcoming = appointments.filter((ap) => {
+    const when = appointmentDate(ap);
+    return when >= new Date() && when < new Date(Date.now() + 7 * 86400000);
+  }).length;
+  const weeklyPerDay = Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(weekStart.getTime() + i * 86400000);
+    return appointments.filter((ap) => {
+      const when = appointmentDate(ap);
+      return when.getFullYear() === day.getFullYear() && when.getMonth() === day.getMonth() && when.getDate() === day.getDate();
+    }).length;
+  });
+  const weeklyMax = Math.max(1, ...weeklyPerDay);
   const displayName = user.displayName || (user.email ? user.email.split('@')[0] : '');
 
   const filteredTasks = [...tasks]
@@ -1840,14 +2719,17 @@ function App() {
               <Text style={[styles.emptyText, { color: muted }]}>{t.noTasks}</Text>
             )}
             {filteredTasks.map(tk => (
-              <View key={tk.id} style={[styles.card, styles.listCard, { backgroundColor: card }]}>
-                <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id)).catch(() => {})}>
-                  <Ionicons name="trash-outline" size={20} color="#EF4444" />
-                </TouchableOpacity>
-                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 16, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
-                <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed }).catch(() => {})}>
-                  <Ionicons name={tk.completed ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
-                </TouchableOpacity>
+              <View key={tk.id} style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => deleteDoc(doc(db, 'tasks', tk.id)).catch(() => {})}>
+                    <Ionicons name="trash-outline" size={20} color="#EF4444" />
+                  </TouchableOpacity>
+                  <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10, fontSize: 16, textDecorationLine: tk.completed ? 'line-through' : 'none' }}>{tk.title}</Text>
+                  <TouchableOpacity onPress={() => updateDoc(doc(db, 'tasks', tk.id), { completed: !tk.completed, completedAt: !tk.completed ? serverTimestamp() : null }).catch(() => {})}>
+                    <Ionicons name={tk.completed ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
+                  </TouchableOpacity>
+                </View>
+                {contactButtons(tk.title)}
               </View>
             ))}
           </ScrollView>
@@ -1867,18 +2749,28 @@ function App() {
             {[...appointments]
               .sort((a, b) => ((a.dayOffset || 0) - (b.dayOffset || 0)) || String(a.time24).localeCompare(String(b.time24)))
               .map(ap => (
-                <View key={ap.id} style={[styles.card, styles.listCard, { backgroundColor: card }]}>
-                  <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id)).catch(() => {})}>
-                    <Ionicons name="trash-outline" size={20} color="#EF4444" />
-                  </TouchableOpacity>
-                  <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
-                    <Text style={{ color: fg, fontWeight: '800', fontSize: 16 }}>{ap.title}</Text>
-                    <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 14 }}>
-                      ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {formatTime12(ap.time24 || ap.time, language)}
-                      {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
-                    </Text>
+                <View key={ap.id} style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id)).catch(() => {})}>
+                      <Ionicons name="trash-outline" size={20} color="#EF4444" />
+                    </TouchableOpacity>
+                    <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
+                      <Text style={{ color: fg, fontWeight: '800', fontSize: 16 }}>{ap.title}</Text>
+                      <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 14 }}>
+                        ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {formatTime12(ap.time24 || ap.time, language)}
+                        {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
+                      </Text>
+                    </View>
+                    <Ionicons name="notifications-outline" size={22} color={GOLD} />
                   </View>
-                  <Ionicons name="notifications-outline" size={22} color={GOLD} />
+                  <View style={{ flexDirection: rowDir, gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                    <TouchableOpacity onPress={() => openFollowUp(ap.title)}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: GOLD, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 }}>
+                      <Ionicons name="repeat-outline" size={15} color={GOLD} />
+                      <Text style={{ color: GOLD, fontWeight: '800', fontSize: 12.5 }}>{t.followUp}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {contactButtons(ap.title)}
                 </View>
               ))}
           </ScrollView>
@@ -1911,6 +2803,33 @@ function App() {
                 <Text style={{ color: muted, fontWeight: '700', fontSize: 13, marginTop: 2 }}>{s.label}</Text>
               </View>
             ))}
+          </View>
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.weeklyTitle}</Text>
+          <View style={[styles.statsGrid, { flexDirection: rowDir }]}>
+            {[
+              { label: t.weeklyConfirmed, value: weeklyConfirmed, icon: 'checkmark-circle-outline' },
+              { label: t.weeklyFollowUps, value: weeklyFollowUps, icon: 'repeat-outline' },
+              { label: t.weeklyTasksDone, value: weeklyTasksDone, icon: 'checkmark-done-outline' },
+              { label: t.weeklyUpcoming, value: weeklyUpcoming, icon: 'calendar-outline' },
+            ].map(s2 => (
+              <View key={s2.label} style={[styles.card, styles.statCard, { backgroundColor: card }]}>
+                <Ionicons name={s2.icon} size={24} color={GOLD} />
+                <Text style={{ color: fg, fontSize: 27, fontWeight: '900', marginTop: 6 }}>{s2.value}</Text>
+                <Text style={{ color: muted, fontWeight: '700', fontSize: 13, marginTop: 2 }}>{s2.label}</Text>
+              </View>
+            ))}
+          </View>
+          <View style={[styles.card, { backgroundColor: card, padding: 16, marginTop: 14 }]}>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 12 }}>{t.weeklyApptsPerDay}</Text>
+            <View style={{ flexDirection: rowDir, alignItems: 'flex-end', justifyContent: 'space-between', height: 120 }}>
+              {weeklyPerDay.map((count, i) => (
+                <View key={i} style={{ alignItems: 'center', flex: 1 }}>
+                  <Text style={{ color: fg, fontWeight: '900', fontSize: 13, marginBottom: 4 }}>{count}</Text>
+                  <View style={{ width: 22, height: Math.max(4, Math.round((count / weeklyMax) * 76)), backgroundColor: GOLD, borderRadius: 5 }} />
+                  <Text style={{ color: muted, fontWeight: '700', fontSize: 11, marginTop: 6 }}>{t.weekDays[i]}</Text>
+                </View>
+              ))}
+            </View>
           </View>
         </ScrollView>
       )}
@@ -2082,6 +3001,49 @@ function App() {
             )}
           </View>
 
+          <View style={{ flexDirection: rowDir, alignItems: 'center', marginTop: 18 }}>
+            <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align, marginTop: 0, flex: 1 }]}>{t.contactsTitle}</Text>
+            <TouchableOpacity onPress={() => Alert.alert(t.contactsTitle, t.contactsInfo)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ paddingHorizontal: 6 }}>
+              <Ionicons name="information-circle-outline" size={22} color={GOLD} />
+            </TouchableOpacity>
+          </View>
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
+            <Text style={{ color: contactsGranted ? '#10B981' : muted, fontWeight: '800', fontSize: 13, textAlign: align }}>
+              {contactsGranted ? t.contactsOn(contactsList.length) : t.contactsOff}
+            </Text>
+            <TouchableOpacity onPress={() => loadContacts(true)} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
+              <Text style={styles.goldBtnText}>{contactsGranted ? t.contactsRefresh : t.contactsEnable}</Text>
+            </TouchableOpacity>
+            {!!contactsNotice && (
+              <Text style={{ color: '#EF4444', fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8 }}>{contactsNotice}</Text>
+            )}
+            {googleContactsSection()}
+          </View>
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.backupTitle}</Text>
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
+            <Text style={{ color: muted, fontWeight: '600', fontSize: 13, lineHeight: 21, textAlign: align }}>{t.backupDesc}</Text>
+            <TouchableOpacity onPress={sendEmailBackup} style={[styles.goldBtn, { marginTop: 12, paddingVertical: 10 }]}>
+              <Text style={styles.goldBtnText}>{t.backupBtn}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={saveDriveBackup}
+              disabled={driveBackupBusy}
+              style={[styles.goldBtn, { marginTop: 10, paddingVertical: 10, opacity: driveBackupBusy ? 0.6 : 1 }]}
+            >
+              <Text style={styles.goldBtnText}>{t.driveBackupBtn}</Text>
+            </TouchableOpacity>
+            {!!driveBackupNotice && (
+              <Text style={{
+                color: driveBackupNotice.includes('✓') ? '#10B981' : '#EF4444',
+                fontWeight: '700', fontSize: 13, textAlign: align, marginTop: 8,
+              }}>
+                {driveBackupNotice}
+              </Text>
+            )}
+          </View>
+
           <TouchableOpacity onPress={() => setShowTerms(true)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name="document-text-outline" size={24} color={GOLD} />
@@ -2166,6 +3128,8 @@ function App() {
 
       {alarmModal}
       {countryPickerModal}
+      {followUpModal}
+      {contactPickerModal}
 
       {/* Bottom tab bar: 4 buttons */}
       <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09', flexDirection: rowDir }]}>
