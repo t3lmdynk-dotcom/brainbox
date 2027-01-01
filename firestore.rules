@@ -20,8 +20,12 @@ service cloud.firestore {
       return isSelf(uid)
         && d.keys().hasOnly([
           'email', 'displayName', 'role', 'isUnlimitedVip',
-          'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt', 'vipUntil'
+          'voiceCredits', 'notificationsEnabled', 'pendingGift', 'createdAt', 'vipUntil', 'phone'
         ])
+        // Optional phone for WhatsApp offers: empty, or 7-15 digits
+        // with an optional leading +.
+        && (!('phone' in d)
+          || (d.phone is string && d.phone.matches('^\\+?[0-9]{7,15}$|^$')))
         && d.email == request.auth.token.email
         && d.displayName is string
         && d.displayName.size() <= 100
@@ -39,8 +43,10 @@ service cloud.firestore {
       let after = request.resource.data;
       let changed = after.diff(before).affectedKeys();
       return changed.hasOnly([
-          'displayName', 'voiceCredits', 'notificationsEnabled', 'pendingGift'
+          'displayName', 'voiceCredits', 'notificationsEnabled', 'pendingGift', 'phone'
         ])
+        && (!changed.hasAny(['phone'])
+          || (after.phone is string && after.phone.matches('^\\+?[0-9]{7,15}$|^$')))
         && (!changed.hasAny(['displayName'])
           || (after.displayName is string && after.displayName.size() <= 100))
         // Self-service balance changes only: -1 per voice command, or
@@ -61,8 +67,11 @@ service cloud.firestore {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return changed.hasOnly([
           'role', 'isUnlimitedVip', 'voiceCredits',
-          'notificationsEnabled', 'pendingGift', 'vipUntil'
+          'notificationsEnabled', 'pendingGift', 'vipUntil', 'phone'
         ])
+        && (!changed.hasAny(['phone'])
+          || (request.resource.data.phone is string
+            && request.resource.data.phone.matches('^\\+?[0-9]{7,15}$|^$')))
         && (!changed.hasAny(['vipUntil'])
           || request.resource.data.vipUntil == null
           || request.resource.data.vipUntil is timestamp)

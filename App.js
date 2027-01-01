@@ -24,6 +24,7 @@ import {
   sendPasswordResetEmail, GoogleAuthProvider, signInWithCredential
 } from 'firebase/auth';
 import { analyzeCommand as parseCommand } from './commandParser';
+import { COUNTRIES, PRAYER_KEYS, PRAYER_NAMES, countryByCode, detectCountryCode, prayerTimesFor } from './prayerTimes';
 import {
   getFirestore, initializeFirestore, memoryLocalCache, memoryLruGarbageCollector,
   collection, updateDoc, deleteDoc, doc, setDoc,
@@ -33,7 +34,7 @@ import {
 I18nManager.allowRTL(true);
 
 // ---- Full-screen reminder alarms (Notifee) ----
-const ALARM_CHANNEL_ID = 'brainbox-alarms-v1';
+const ALARM_CHANNEL_ID = 'brainbox-alarms-v2'; // v2: bell ringtone (channels are immutable)
 const REMINDER_CHANNEL_ID = 'brainbox-reminders-v1';
 
 async function ensureAlarmChannel() {
@@ -125,6 +126,83 @@ async function scheduleAlarmNotification({ title, body, timestamp, data }) {
     ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
   };
   return createExactTrigger(notification, timestamp);
+}
+
+// 12-hour clock label, e.g. "7:05 مساءً" / "7:05 PM". Accepts a Date or
+// an "HH:MM" 24-hour string (the stored appointment format).
+function formatTime12(value, lang) {
+  let h; let min;
+  if (value instanceof Date) { h = value.getHours(); min = value.getMinutes(); }
+  else {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(value || ''));
+    if (!m) return String(value || '');
+    h = parseInt(m[1], 10); min = parseInt(m[2], 10);
+  }
+  const period = lang === 'en' ? (h < 12 ? 'AM' : 'PM') : (h < 12 ? 'صباحًا' : 'مساءً');
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(min).padStart(2, '0')} ${period}`;
+}
+
+// Adhan reminder: clear bell sound + heads-up notification naming the
+// prayer. Not full-screen (that screen is for appointments).
+const ADHAN_ID_PREFIX = 'brainbox-adhan-';
+async function scheduleAdhanNotification({ id, title, body, timestamp }) {
+  const channelId = await ensureAlarmChannel();
+  return createExactTrigger({
+    id,
+    title,
+    body,
+    data: { type: 'adhan', title, body, time: String(timestamp) },
+    android: {
+      channelId,
+      importance: AndroidImportance.HIGH,
+      category: AndroidCategory.REMINDER,
+      visibility: AndroidVisibility.PUBLIC,
+      sound: 'alarm',
+      vibrationPattern: [300, 600, 300, 600],
+      autoCancel: true,
+      showTimestamp: true,
+      timestamp,
+      pressAction: { id: 'default', launchActivity: 'default' },
+    },
+    ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
+  }, timestamp);
+}
+
+// (Re)schedule the five daily adhan alerts for today and tomorrow from
+// locally computed prayer times. Called on launch, on foreground, and
+// whenever the toggle or country changes. Old adhan triggers are cleared
+// first so nothing duplicates.
+async function rescheduleAdhan({ enabled, countryCode, lang }) {
+  try {
+    const ids = await notifee.getTriggerNotificationIds();
+    const old = (ids || []).filter((id) => String(id).startsWith(ADHAN_ID_PREFIX));
+    if (old.length) await notifee.cancelTriggerNotifications(old).catch(() => {});
+  } catch (e) {}
+  if (!enabled) return;
+  const country = countryByCode(countryCode);
+  const names = PRAYER_NAMES[lang === 'en' ? 'en' : 'ar'];
+  const now = Date.now();
+  for (let offset = 0; offset <= 1; offset += 1) {
+    const day = new Date();
+    day.setDate(day.getDate() + offset);
+    const times = prayerTimesFor(country, day);
+    const stamp = `${day.getFullYear()}${String(day.getMonth() + 1).padStart(2, '0')}${String(day.getDate()).padStart(2, '0')}`;
+    for (const key of PRAYER_KEYS) {
+      const at = times[key].getTime();
+      if (at <= now) continue;
+      const name = names[key];
+      const timeLabel = formatTime12(times[key], lang);
+      await scheduleAdhanNotification({
+        id: `${ADHAN_ID_PREFIX}${stamp}-${key}`,
+        title: lang === 'en' ? `🕌 ${name} prayer time` : `🕌 حان وقت صلاة ${name}`,
+        body: lang === 'en'
+          ? `It is time for ${name} (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
+          : `حان الآن موعد أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`,
+        timestamp: at,
+      }).catch(() => {});
+    }
+  }
 }
 
 // Required by Notifee: registered at top level. When the alarm fires with
@@ -301,7 +379,7 @@ const STRINGS = {
     hint2: 'وسنحوّلها إلى مهمة أو موعد أو متابعة عميل',
     tapRecord: 'اضغط للتسجيل', listening: 'بيسمعك... اضغط للإيقاف',
     open: 'مفتوح', appointment: 'موعد', task: 'مهمة', title: 'العنوان',
-    timePh: 'الوقت 17:30', cancel: 'إلغاء', confirmSave: 'تأكيد وحفظ',
+    timePh: 'الوقت 5:30 مساءً', cancel: 'إلغاء', confirmSave: 'تأكيد وحفظ',
     writeIdea: 'اكتب فكرتك (مثال: فكرني كمان ساعة عندي متابعة)',
     searchTask: 'ابحث عن مهمة أو ملاحظة...',
     all: 'الكل', today: 'اليوم', important: 'مهم', done: 'منجز', notes: 'ملاحظات',
@@ -360,7 +438,7 @@ const STRINGS = {
       ['استخدام التطبيق', 'BrainBox مساعد لتنظيم مهامك ومواعيدك والتذكير بها. أنت مسؤول عن صحة البيانات التي تدخلها وعن مراجعة مواعيدك المهمة بنفسك.'],
       ['الحساب', 'حافظ على سرية بيانات دخولك، وأنت مسؤول عن أي نشاط يتم من حسابك.'],
       ['التنبيهات', 'نذكّرك قبل موعدك بـ30 دقيقة وبـ5 دقائق، وفي الموعد نفسه يظهر تنبيه بملء الشاشة بصوت. يعمل التذكير على جهازك في الموعد الذي تحدده. قد يتأثر التنبيه بإعدادات البطارية أو وضع عدم الإزعاج أو إيقاف إذن التنبيهات في جهازك.'],
-      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
+      ['الخصوصية', 'نحفظ بريدك الإلكتروني ومهامك ومواعيدك في حسابك على Firebase لتشغيل التطبيق ومزامنة بياناتك. لو اخترت تسيب رقم تليفونك، بنحفظه عشان نبعت لك عروض BrainBox على واتساب، وتقدر تمسحه أي وقت من حسابك. دولتك بتتحدد من جهازك لحساب مواقيت الصلاة على الجهاز نفسه. يتحول كلامك إلى نص بخدمة التعرف الصوتي في جهازك، ولا نبيع بياناتك لأي جهة. قد تظهر إعلانات فيديو اختيارية من Google AdMob لزيادة رصيد الفويس.'],
       ['حدود المسؤولية', 'يُقدَّم التطبيق كما هو، ولا نتحمل مسؤولية أي ضرر ناتج عن فوات موعد أو خطأ في إدخال البيانات.'],
       ['تعديل الشروط', 'قد نحدّث هذه الشروط عند تطوير التطبيق، وسنطلب موافقتك من جديد عند أي تغيير جوهري.'],
     ],
@@ -375,6 +453,15 @@ const STRINGS = {
     openAppSettings: 'فتح إعدادات التطبيق',
     offlineNeedNet: 'مفيش إنترنت دلوقتي. العملية دي محتاجة نت، جرب لما الاتصال يرجع.',
     offlineSaved: 'اتحفظ على جهازك، وهيتزامن لما النت يرجع.',
+    country: 'الدولة (لمواقيت الصلاة)',
+    countryAuto: 'اتحددت تلقائيًا من جهازك، وتقدر تغيرها من الإعدادات.',
+    todayPrayerTimes: 'مواقيت الصلاة النهاردة',
+    phone: 'رقم التليفون (اختياري)',
+    phonePh: '01xxxxxxxxx',
+    phoneDesc: 'سيب رقمك لو تحب توصلك عروض BrainBox على واتساب. اختياري تمامًا وتقدر تمسحه أي وقت.',
+    phoneSaved: 'اتحفظ رقمك، شكرًا!',
+    phoneInvalid: 'اكتب رقم تليفون صحيح (أرقام بس، وممكن تبدأ بـ +).',
+    savePhone: 'حفظ الرقم',
   },
   en: {
     slogan: 'Speak, and we will remind you',
@@ -405,7 +492,7 @@ const STRINGS = {
     hint2: 'We will turn it into a task, appointment, or client follow-up',
     tapRecord: 'Tap to record', listening: 'Listening... tap to stop',
     open: 'Open', appointment: 'Appointment', task: 'Task', title: 'Title',
-    timePh: 'Time 17:30', cancel: 'Cancel', confirmSave: 'Confirm & Save',
+    timePh: 'Time 5:30 PM', cancel: 'Cancel', confirmSave: 'Confirm & Save',
     writeIdea: 'Write your idea (e.g. remind me in an hour, I have a follow-up)',
     searchTask: 'Search for a task or note...',
     all: 'All', today: 'Today', important: 'Important', done: 'Done', notes: 'Notes',
@@ -464,7 +551,7 @@ const STRINGS = {
       ['Using the app', 'BrainBox helps you organize tasks and appointments and reminds you about them. You are responsible for the accuracy of your data and for double-checking important appointments yourself.'],
       ['Your account', 'Keep your sign-in details private. You are responsible for any activity under your account.'],
       ['Reminders', 'We remind you 30 and 5 minutes before your appointment, with a full-screen sound alarm at the appointment time. Reminders fire on your device at the time you set. Battery settings, Do Not Disturb, or disabled notification permissions on your device may affect them.'],
-      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
+      ['Privacy', 'We store your email, tasks, and appointments in your Firebase account to run the app and sync your data. If you choose to leave your phone number, we store it to send you BrainBox offers on WhatsApp; you can delete it any time from your account. Your country is detected on your device to calculate prayer times locally. Speech is converted to text by your device speech service. We never sell your data. Optional Google AdMob rewarded videos may be shown to top up voice credits.'],
       ['Liability', 'The app is provided as is. We are not liable for damages resulting from a missed appointment or incorrect data entry.'],
       ['Changes', 'We may update these terms as the app evolves, and we will ask for your agreement again after any material change.'],
     ],
@@ -479,6 +566,15 @@ const STRINGS = {
     openAppSettings: 'Open app settings',
     offlineNeedNet: 'No internet right now. This needs a connection — try again when you are back online.',
     offlineSaved: 'Saved on your device; it will sync when you reconnect.',
+    country: 'Country (for prayer times)',
+    countryAuto: 'Detected automatically from your device; change it in Settings.',
+    todayPrayerTimes: "Today's prayer times",
+    phone: 'Phone number (optional)',
+    phonePh: '+1xxxxxxxxxx',
+    phoneDesc: 'Leave your number if you would like BrainBox offers on WhatsApp. Fully optional; delete it any time.',
+    phoneSaved: 'Your number was saved, thank you!',
+    phoneInvalid: 'Enter a valid phone number (digits only, may start with +).',
+    savePhone: 'Save number',
   },
 };
 
@@ -520,8 +616,17 @@ function App() {
       .catch(() => setSetupDone(false));
     AsyncStorage.getItem('brainbox-theme').then((v) => { if (v) setIsDark(v === 'dark'); }).catch(() => {});
     AsyncStorage.getItem('brainbox-prayer-alerts').then((v) => { if (v) setPrayerAlerts(v === '1'); }).catch(() => {});
+    AsyncStorage.getItem('brainbox-country').then((v) => {
+      setCountryCode(v && COUNTRIES.some((c) => c.code === v) ? v : detectCountryCode());
+    }).catch(() => setCountryCode(detectCountryCode()));
+    AsyncStorage.getItem('brainbox-phone').then((v) => { if (v) setPhoneInput(v); }).catch(() => {});
   }, []);
   const [prayerAlerts, setPrayerAlerts] = useState(true);
+  const [countryCode, setCountryCode] = useState(() => detectCountryCode());
+  const [showCountryPicker, setShowCountryPicker] = useState(false);
+  const [phone, setPhone] = useState(''); // saved in Firestore profile
+  const [phoneInput, setPhoneInput] = useState('');
+  const [phoneNotice, setPhoneNotice] = useState('');
   const [isOnline, setIsOnline] = useState(true);
   const isOnlineRef = useRef(true);
   useEffect(() => {
@@ -735,10 +840,9 @@ function App() {
     if (!activeAlarm) return;
     const when = Date.now() + minutes * 60000;
     const d = new Date(when);
-    const time24 = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     await scheduleAlarmNotification({
       title: `⏰ ${activeAlarm.title}`,
-      body: t.notifBody(time24),
+      body: t.notifBody(formatTime12(d, language)),
       timestamp: when,
       data: { title: activeAlarm.title, appointmentId: activeAlarm.appointmentId || '' },
     }).catch(() => {});
@@ -755,6 +859,40 @@ function App() {
   const changePrayerAlerts = (on) => {
     setPrayerAlerts(on);
     AsyncStorage.setItem('brainbox-prayer-alerts', on ? '1' : '0').catch(() => {});
+  };
+  const changeCountry = (code) => {
+    setCountryCode(code);
+    setShowCountryPicker(false);
+    AsyncStorage.setItem('brainbox-country', code).catch(() => {});
+  };
+  // Real adhan alerts: (re)schedule today's + tomorrow's five prayers on
+  // launch, whenever the toggle/country/language changes, and on every
+  // return to foreground (so a new day is always covered).
+  useEffect(() => {
+    rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language }).catch(() => {});
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        rescheduleAdhan({ enabled: prayerAlerts, countryCode, lang: language }).catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, [prayerAlerts, countryCode, language]);
+
+  // Optional phone number for WhatsApp offers. Stored locally first (the
+  // setup screen runs before sign-in), then saved to the Firestore
+  // profile as soon as the user is signed in; editable in Account.
+  const normalizePhone = (v) => String(v || '').replace(/[\s\-()]/g, '');
+  const validPhone = (v) => v === '' || /^\+?[0-9]{7,15}$/.test(v);
+  const savePhone = async () => {
+    const value = normalizePhone(phoneInput);
+    if (!validPhone(value)) { setPhoneNotice(t.phoneInvalid); return; }
+    setPhoneInput(value);
+    AsyncStorage.setItem('brainbox-phone', value).catch(() => {});
+    if (user) {
+      await setDoc(doc(db, 'users', user.uid), { phone: value }, { merge: true }).catch(() => {});
+      setPhone(value);
+    }
+    setPhoneNotice(t.phoneSaved);
   };
 
   // Essential-permission status for the first-run setup (background +
@@ -812,6 +950,11 @@ function App() {
     await refreshPermStatus();
   };
   const finishSetup = async () => {
+    const setupPhone = normalizePhone(phoneInput);
+    if (validPhone(setupPhone)) {
+      setPhoneInput(setupPhone);
+      AsyncStorage.setItem('brainbox-phone', setupPhone).catch(() => {});
+    }
     await AsyncStorage.setItem('brainbox-setup-v1', new Date().toISOString()).catch(() => {});
     setSetupDone(true);
     // Automatic, in the background: the system notification dialog is the
@@ -871,6 +1014,7 @@ function App() {
       if (cProfile) {
         if (typeof cProfile.voiceCredits === 'number') setCredits(cProfile.voiceCredits);
         if (typeof cProfile.notificationsEnabled === 'boolean') setNotifsEnabled(cProfile.notificationsEnabled);
+        if (typeof cProfile.phone === 'string' && cProfile.phone) { setPhone(cProfile.phone); setPhoneInput(cProfile.phone); }
         setIsAdmin(owner || cProfile.role === 'admin');
         setVipUntil(cProfile.vipUntil || null);
         setIsVip(owner || Boolean(cProfile.isUnlimitedVip) || (cProfile.vipUntil && cProfile.vipUntil > Date.now()));
@@ -890,24 +1034,42 @@ function App() {
         if (typeof d.voiceCredits === 'number') setCredits(d.voiceCredits);
         if (typeof d.notificationsEnabled === 'boolean') setNotifsEnabled(d.notificationsEnabled);
         if (d.pendingGift > 0) setGiftAmount(d.pendingGift);
+        if (typeof d.phone === 'string') {
+          setPhone(d.phone);
+          if (d.phone) setPhoneInput(d.phone);
+        }
+        // Phone left during first setup (before sign-in): save it to the
+        // profile once, if the profile has none yet.
+        if (!d.phone) {
+          AsyncStorage.getItem('brainbox-phone').then((pending) => {
+            const value = String(pending || '').replace(/[\s\-()]/g, '');
+            if (/^\+?[0-9]{7,15}$/.test(value)) {
+              setDoc(uRef, { phone: value }, { merge: true }).catch(() => {});
+            }
+          }).catch(() => {});
+        }
         cacheSave(user.uid, 'profile', {
           role: d.role || 'user', isUnlimitedVip: Boolean(d.isUnlimitedVip),
           voiceCredits: d.voiceCredits, notificationsEnabled: d.notificationsEnabled,
-          vipUntil: until,
+          vipUntil: until, phone: d.phone || '',
         });
       } else {
         setIsAdmin(owner);
         setIsVip(owner);
-        setDoc(uRef, {
-          email: user.email || '',
-          displayName: user.displayName || user.email?.split('@')[0] || 'User',
-          role: owner ? 'admin' : 'user',
-          isUnlimitedVip: owner,
-          voiceCredits: FREE_TRIAL_CREDITS,
-          notificationsEnabled: true,
-          pendingGift: 0,
-          createdAt: serverTimestamp()
-        }, { merge: true }).catch(() => {});
+        AsyncStorage.getItem('brainbox-phone').then((pending) => {
+          const value = String(pending || '').replace(/[\s\-()]/g, '');
+          setDoc(uRef, {
+            email: user.email || '',
+            displayName: user.displayName || user.email?.split('@')[0] || 'User',
+            role: owner ? 'admin' : 'user',
+            isUnlimitedVip: owner,
+            voiceCredits: FREE_TRIAL_CREDITS,
+            notificationsEnabled: true,
+            pendingGift: 0,
+            phone: /^\+?[0-9]{7,15}$/.test(value) ? value : '',
+            createdAt: serverTimestamp()
+          }, { merge: true }).catch(() => {});
+        }).catch(() => {});
       }
     }, onListenError);
     let unsubAll = () => {};
@@ -1045,7 +1207,12 @@ function App() {
       setShowOutOfVoice(true);
       return;
     }
-    setAiPreview(parseCommand(text));
+    const parsed = parseCommand(text);
+    // Show the editable time in 12-hour form; savePreviewItem parses it back.
+    if (parsed && parsed.kind === 'appointment' && parsed.time24) {
+      parsed.time24 = formatTime12(parsed.time24, language);
+    }
+    setAiPreview(parsed);
   };
 
   const savePreviewItem = async () => {
@@ -1057,8 +1224,15 @@ function App() {
     if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true }).catch(() => {});
     if (aiPreview.kind === 'appointment') {
       let trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
-      const tm = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((aiPreview.time24 || '').trim());
-      if (tm) trigger.setHours(parseInt(tm[1], 10), parseInt(tm[2], 10), 0, 0);
+      // Accept both 24-hour (17:30) and 12-hour (5:30 مساءً / 5:30 PM) input.
+      const tm = /^(\d{1,2}):([0-5]\d)\s*(صباحًا|صباحا|مساءً|مساء|AM|PM|am|pm)?$/.exec((aiPreview.time24 || '').trim());
+      if (tm) {
+        let hh = parseInt(tm[1], 10);
+        const marker = tm[3] || '';
+        if (/مساء|PM|pm/.test(marker) && hh < 12) hh += 12;
+        if (/صباح|AM|am/.test(marker) && hh === 12) hh = 0;
+        if (hh <= 23) trigger.setHours(hh, parseInt(tm[2], 10), 0, 0);
+      }
       // Fire exactly at the start of the displayed minute — never a
       // minute (or seconds) early.
       trigger.setSeconds(0, 0);
@@ -1086,7 +1260,7 @@ function App() {
           if (when > nowMs) {
             await scheduleReminderNotification({
               title: `⏰ ${title}`,
-              body: t.reminderBefore(mins, time24),
+              body: t.reminderBefore(mins, formatTime12(trigger, language)),
               timestamp: when,
               data: { title, appointmentId: apptRef.id },
             });
@@ -1094,7 +1268,7 @@ function App() {
         }
         await scheduleAlarmNotification({
           title: `⏰ ${title}`,
-          body: t.notifBody(time24),
+          body: t.notifBody(formatTime12(trigger, language)),
           timestamp: at,
           data: { title, appointmentId: apptRef.id },
         });
@@ -1121,9 +1295,7 @@ function App() {
 
 
   const alarmDate = activeAlarm ? new Date(activeAlarm.time) : null;
-  const alarmTimeLabel = alarmDate
-    ? `${String(alarmDate.getHours()).padStart(2, '0')}:${String(alarmDate.getMinutes()).padStart(2, '0')}`
-    : '';
+  const alarmTimeLabel = alarmDate ? formatTime12(alarmDate, language) : '';
 
   // Full-screen alarm UI shown when a reminder fires.
   // Approved alarm design: logo free above a compact card sized to the
@@ -1173,6 +1345,33 @@ function App() {
           )}
         </View>
       </AppBackground>
+    </Modal>
+  );
+
+  const country = countryByCode(countryCode);
+  const countryLabel = isRTL ? `${country.cityAr}، ${country.nameAr}` : `${country.cityEn}, ${country.nameEn}`;
+  const todayPrayers = prayerTimesFor(country, new Date());
+  const countryPickerModal = (
+    <Modal visible={showCountryPicker} transparent animationType="slide" onRequestClose={() => setShowCountryPicker(false)}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.card, { backgroundColor: card, width: '100%', maxHeight: '85%', padding: 18 }]}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 }}>
+            <TouchableOpacity onPress={() => setShowCountryPicker(false)}><Ionicons name="close" size={24} color={fg} /></TouchableOpacity>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 17 }}>{t.country}</Text>
+          </View>
+          <ScrollView>
+            {COUNTRIES.map((c) => (
+              <TouchableOpacity key={c.code} onPress={() => changeCountry(c.code)}
+                style={[styles.card, styles.listCard, { backgroundColor: bg, flexDirection: rowDir }]}>
+                <Ionicons name={countryCode === c.code ? 'radio-button-on' : 'radio-button-off'} size={22} color={GOLD} />
+                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
+                  {isRTL ? `${c.nameAr} — ${c.cityAr}` : `${c.nameEn} — ${c.cityEn}`}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
     </Modal>
   );
 
@@ -1279,9 +1478,30 @@ function App() {
             style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={26} color={GOLD} />
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15, flex: 1, textAlign: align, marginHorizontal: 10 }}>
-              {t.prayerAlertsLabel} • Cairo, Egypt
+              {t.prayerAlertsLabel} • {countryLabel}
             </Text>
           </TouchableOpacity>
+          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
+            style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
+            <Ionicons name="globe-outline" size={26} color={GOLD} />
+            <View style={{ flex: 1, marginHorizontal: 10 }}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16, textAlign: align }}>{t.country}</Text>
+              <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align, marginTop: 2 }}>
+                {countryLabel} • {t.countryAuto}
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.phone}</Text>
+          <View style={[styles.card, { backgroundColor: '#14110A', padding: 14 }]}>
+            <TextInput value={phoneInput} onChangeText={setPhoneInput} placeholder={t.phonePh}
+              placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
+              style={[styles.input, { color: '#FFFFFF', textAlign: align, marginBottom: 6 }]} />
+            <Text style={{ color: '#B8AE9C', fontWeight: '600', fontSize: 13, lineHeight: 20, textAlign: align }}>{t.phoneDesc}</Text>
+            {!!phoneNotice && (
+              <Text style={{ color: GOLD, fontWeight: '800', fontSize: 13, textAlign: align, marginTop: 6 }}>{phoneNotice}</Text>
+            )}
+          </View>
 
           <TouchableOpacity onPress={finishSetup}
             style={[styles.goldBtn, { marginTop: 16 }]}>
@@ -1289,6 +1509,7 @@ function App() {
           </TouchableOpacity>
         </ScrollView>
         {alarmModal}
+        {countryPickerModal}
       </SafeAreaView>
       </AppBackground>
     );
@@ -1653,7 +1874,7 @@ function App() {
                   <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
                     <Text style={{ color: fg, fontWeight: '800', fontSize: 16 }}>{ap.title}</Text>
                     <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 14 }}>
-                      ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {ap.time24} {ap.period === 'صباحًا' ? t.am : ap.period === 'مساءً' ? t.pm : (ap.period || '')}
+                      ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {formatTime12(ap.time24 || ap.time, language)}
                       {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
                     </Text>
                   </View>
@@ -1715,6 +1936,20 @@ function App() {
           <Text style={{ color: muted, fontSize: 13, lineHeight: 22, textAlign: align, marginBottom: 14 }}>
             {t.freeTrial}
           </Text>
+
+          <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
+            <Text style={{ color: fg, fontSize: 18, fontWeight: '900', textAlign: align }}>{t.phone}</Text>
+            <Text style={{ color: muted, fontSize: 14, lineHeight: 22, textAlign: align, marginTop: 6 }}>{t.phoneDesc}</Text>
+            <TextInput value={phoneInput} onChangeText={setPhoneInput} placeholder={t.phonePh}
+              placeholderTextColor="#7A7264" keyboardType="phone-pad" autoComplete="tel"
+              style={[styles.input, { color: fg, textAlign: align, marginTop: 12 }]} />
+            <TouchableOpacity onPress={savePhone} style={[styles.goldBtn, { width: '100%' }]}>
+              <Text style={styles.goldBtnText}>{t.savePhone}</Text>
+            </TouchableOpacity>
+            {!!phoneNotice && (
+              <Text style={{ color: GOLD, fontSize: 14, fontWeight: '800', textAlign: align, marginTop: 10 }}>{phoneNotice}</Text>
+            )}
+          </View>
 
           <View style={[styles.card, { backgroundColor: card, padding: 20, marginBottom: 14 }]}>
             <Text style={{ color: fg, fontSize: 18, fontWeight: '900', textAlign: align }}>{t.watchAdBtn}</Text>
@@ -1800,8 +2035,33 @@ function App() {
           <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: card }]}>
             <Ionicons name={prayerAlerts ? 'checkbox' : 'square-outline'} size={24} color={GOLD} />
-            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>Cairo, Egypt</Text>
+            <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align, marginHorizontal: 10 }}>
+              {t.prayerAlertsLabel} • {countryLabel}
+            </Text>
           </TouchableOpacity>
+          <TouchableOpacity onPress={() => setShowCountryPicker(true)}
+            style={[styles.card, styles.listCard, { backgroundColor: card, flexDirection: rowDir }]}>
+            <Ionicons name="globe-outline" size={24} color={GOLD} />
+            <View style={{ flex: 1, marginHorizontal: 10 }}>
+              <Text style={{ color: fg, fontWeight: '800', fontSize: 15, textAlign: align }}>{t.country}</Text>
+              <Text style={{ color: muted, fontWeight: '600', fontSize: 13, textAlign: align, marginTop: 2 }}>{countryLabel}</Text>
+            </View>
+          </TouchableOpacity>
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginTop: 10 }]}>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14, textAlign: align, marginBottom: 8 }}>
+              {t.todayPrayerTimes} • {countryLabel}
+            </Text>
+            {PRAYER_KEYS.map((key) => (
+              <View key={key} style={{ flexDirection: rowDir, justifyContent: 'space-between', paddingVertical: 4 }}>
+                <Text style={{ color: fg, fontWeight: '700', fontSize: 14 }}>
+                  {PRAYER_NAMES[language === 'en' ? 'en' : 'ar'][key]}
+                </Text>
+                <Text style={{ color: GOLD, fontWeight: '900', fontSize: 14 }}>
+                  {formatTime12(todayPrayers[key], language)}
+                </Text>
+              </View>
+            ))}
+          </View>
 
           <View style={[styles.card, { backgroundColor: card, padding: 14, marginTop: 18, marginBottom: 10 }]}>
             <View style={{ flexDirection: rowDir, alignItems: 'center' }}>
@@ -1853,7 +2113,10 @@ function App() {
                         style={{ padding: 8, borderRadius: 10, backgroundColor: nOn ? 'rgba(16,185,129,0.13)' : 'rgba(239,68,68,0.13)' }}>
                         <Ionicons name={nOn ? 'notifications' : 'notifications-off'} size={20} color={nOn ? '#10B981' : '#EF4444'} />
                       </TouchableOpacity>
-                      <Text style={{ color: fg, fontWeight: '800' }}>{u.displayName || u.email || u.uid}</Text>
+                      <View>
+                        <Text style={{ color: fg, fontWeight: '800' }}>{u.displayName || u.email || u.uid}</Text>
+                        {!!u.phone && <Text style={{ color: GOLD, fontWeight: '700', fontSize: 13 }}>{u.phone}</Text>}
+                      </View>
                     </View>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                       <TouchableOpacity onPress={() => setDoc(doc(db, 'users', u.uid), { voiceCredits: Math.max(0, c - 1) }, { merge: true }).catch(() => {})} style={styles.stepBtn}>
@@ -1902,6 +2165,7 @@ function App() {
       </Modal>
 
       {alarmModal}
+      {countryPickerModal}
 
       {/* Bottom tab bar: 4 buttons */}
       <View style={styles.tabBarWrap}><View style={[styles.tabBar, { backgroundColor: '#100E09', flexDirection: rowDir }]}>
