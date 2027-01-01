@@ -36,6 +36,7 @@ I18nManager.allowRTL(true);
 
 // ---- Full-screen reminder alarms (Notifee) ----
 const ALARM_CHANNEL_ID = 'brainbox-alarms-v2'; // v2: bell ringtone (channels are immutable)
+const ADHAN_CHANNEL_ID = 'brainbox-adhan-v1'; // prayer only: bundled adhan recording
 const REMINDER_CHANNEL_ID = 'brainbox-reminders-v1';
 
 async function ensureAlarmChannel() {
@@ -45,6 +46,20 @@ async function ensureAlarmChannel() {
     name: 'BrainBox reminders',
     importance: AndroidImportance.HIGH,
     sound: 'alarm',
+    vibration: true,
+    vibrationPattern: [300, 600, 300, 600],
+    visibility: AndroidVisibility.PUBLIC,
+    bypassDnd: true,
+  });
+}
+
+async function ensureAdhanChannel() {
+  if (Platform.OS !== 'android') return ADHAN_CHANNEL_ID;
+  return notifee.createChannel({
+    id: ADHAN_CHANNEL_ID,
+    name: 'BrainBox adhan',
+    importance: AndroidImportance.HIGH,
+    sound: 'adhan',
     vibration: true,
     vibrationPattern: [300, 600, 300, 600],
     visibility: AndroidVisibility.PUBLIC,
@@ -146,7 +161,8 @@ function formatTime12(value, lang) {
 
 // Prayer (adhan) reminder: a full-screen mosque alarm, like the
 // appointment alarm. It launches over the lock screen (fullScreenAction
-// + showWhenLocked/turnScreenOn in the manifest), rings the bell, and
+// + showWhenLocked/turnScreenOn in the manifest), plays the bundled
+// adhan recording (assets/adhan.mp3, Sheikh Abdul Basit Abdus Samad), and
 // names the prayer. The user can ask to be alerted a few minutes before
 // the prayer and can switch each of the five prayers on/off separately.
 const ADHAN_ID_PREFIX = 'brainbox-adhan-';
@@ -166,7 +182,7 @@ function normalizePrayerSettings(value) {
   return { leadMinutes: lead, enabled };
 }
 async function scheduleAdhanNotification({ id, title, body, timestamp, prayerKey, prayerName, prayerTime, leadMinutes }) {
-  const channelId = await ensureAlarmChannel();
+  const channelId = await ensureAdhanChannel();
   return createExactTrigger({
     id,
     title,
@@ -181,25 +197,30 @@ async function scheduleAdhanNotification({ id, title, body, timestamp, prayerKey
       importance: AndroidImportance.HIGH,
       category: AndroidCategory.ALARM,
       visibility: AndroidVisibility.PUBLIC,
-      sound: 'alarm',
+      sound: 'adhan',
       vibrationPattern: [300, 600, 300, 600, 300, 600],
       ongoing: true,
       autoCancel: false,
-      loopSound: true,
+      loopSound: false,
       showTimestamp: true,
       timestamp,
       pressAction: { id: 'default', launchActivity: 'default' },
       fullScreenAction: { id: 'default', launchActivity: 'default' },
     },
-    ios: { sound: 'default', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
+    ios: { sound: 'adhan.mp3', foregroundPresentationOptions: { alert: true, badge: true, sound: true } },
   }, timestamp);
 }
 
-// (Re)schedule the daily adhan alarms for today and tomorrow from locally
-// computed prayer times, honoring the lead time and per-prayer switches.
-// Called on launch, on foreground, and whenever the toggle, country,
-// language, or prayer options change. Old adhan triggers are cleared
-// first so nothing duplicates.
+// (Re)schedule the daily adhan alarms from locally computed prayer times,
+// honoring the lead time and per-prayer switches. Called on launch, on
+// foreground, and whenever the toggle, country, language, or prayer
+// options change. Old adhan triggers are cleared first so nothing
+// duplicates. A long rolling horizon is scheduled every time, so prayer
+// times keep updating by themselves day after day even if the user does
+// not open the app for a long stretch: each day's five prayers are
+// precomputed for its own date (they shift by a minute or so daily).
+// Android gets 60 days (<=300 triggers); iOS caps pending local
+// notifications at 64, so it gets 12 days (<=60 triggers).
 async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
   try {
     const ids = await notifee.getTriggerNotificationIds();
@@ -211,7 +232,8 @@ async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
   const country = countryByCode(countryCode);
   const names = PRAYER_NAMES[lang === 'en' ? 'en' : 'ar'];
   const now = Date.now();
-  for (let offset = 0; offset <= 1; offset += 1) {
+  const horizonDays = Platform.OS === 'ios' ? 12 : 60;
+  for (let offset = 0; offset < horizonDays; offset += 1) {
     const day = new Date();
     day.setDate(day.getDate() + offset);
     const times = prayerTimesFor(country, day);
@@ -237,7 +259,7 @@ async function rescheduleAdhan({ enabled, countryCode, lang, settings }) {
             : `أذان ${name} بعد ${lead} دقيقة (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`)
           : (lang === 'en'
             ? `It is time for ${name} (${timeLabel}) — ${country.cityEn}, ${country.nameEn}`
-            : `حان الآن موعد أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`),
+            : `حان الآن أذان ${name} (${timeLabel}) — ${country.cityAr}، ${country.nameAr}`),
         timestamp: fireAt,
         prayerKey: key,
         prayerName: name,
@@ -606,8 +628,8 @@ const STRINGS = {
     prayerLeadAtTime: 'في المعاد',
     prayerLeadMinutes: (n) => `${n} دقيقة`,
     prayerEachLabel: 'تنبيه كل صلاة',
-    adhanTitle: 'الأذان',
-    adhanNow: 'حان الآن موعد الأذان',
+    adhanTitle: 'حان الآن أذان',
+    adhanNow: 'حان الآن أذان',
     adhanInMinutes: (n) => `الأذان بعد ${n} دقيقة`,
     closeAlarm: 'إغلاق',
     requiredPerms: 'أذونات أساسية للتشغيل',
@@ -782,7 +804,7 @@ const STRINGS = {
     prayerLeadAtTime: 'On time',
     prayerLeadMinutes: (n) => `${n} min`,
     prayerEachLabel: 'Alert for each prayer',
-    adhanTitle: 'Adhan',
+    adhanTitle: 'It is time for the adhan',
     adhanNow: 'It is time for the adhan',
     adhanInMinutes: (n) => `Adhan in ${n} minutes`,
     closeAlarm: 'Close',
@@ -1101,6 +1123,7 @@ function App() {
       try {
         await notifee.requestPermission();
         await ensureAlarmChannel();
+        await ensureAdhanChannel();
         await ensureReminderChannel();
         const settings = await notifee.getNotificationSettings();
         if (settings && settings.android) {
@@ -1188,11 +1211,18 @@ function App() {
     return () => { unsubscribe(); appStateSub.remove(); };
   }, []);
 
-  // Alarm sound + vibration while the alarm screen is up (auto-silence 2 min).
+  // Alarm sound + vibration while the alarm screen is up. Appointment
+  // alarms ring the bell on loop (auto-silence 2 min); the adhan screen
+  // plays the bundled adhan recording once (assets/adhan.mp3) instead of
+  // the bell, and confirm/close stops it immediately (see closeAlarm).
+  // NOTE: assets/adhan.mp3 is currently a placeholder (the bell) until the
+  // real Sheikh Abdul Basit adhan recording is dropped in at that path.
   useEffect(() => {
     if (!activeAlarm) return undefined;
+    const isAdhan = activeAlarm.type === 'adhan';
     let cancelled = false;
-    Vibration.vibrate([0, 600, 400, 600, 400], true);
+    if (isAdhan) Vibration.vibrate([0, 600, 400, 600]);
+    else Vibration.vibrate([0, 600, 400, 600, 400], true);
     (async () => {
       try {
         await Audio.setAudioModeAsync({
@@ -1201,18 +1231,35 @@ function App() {
           playThroughEarpieceAndroid: false,
           staysActiveInBackground: true,
         });
+        // The adhan notification itself starts the recording via its
+        // channel; cancel it now so the in-app playback below is the only
+        // copy playing (no doubled/echoing adhan), and so confirm/close
+        // fully silences it.
+        if (isAdhan && activeAlarm.id) {
+          await notifee.cancelNotification(activeAlarm.id).catch(() => {});
+        }
+        if (cancelled) return;
         const { sound } = await Audio.Sound.createAsync(
-          require('./assets/alarm.wav'),
-          { isLooping: true, volume: 1.0, shouldPlay: true }
+          isAdhan ? require('./assets/adhan.mp3') : require('./assets/alarm.wav'),
+          { isLooping: !isAdhan, volume: 1.0, shouldPlay: true }
         );
         if (cancelled) { sound.unloadAsync().catch(() => {}); return; }
         alarmSoundRef.current = sound;
+        if (isAdhan) {
+          sound.setOnPlaybackStatusUpdate((status) => {
+            if (status && status.didJustFinish) {
+              Vibration.cancel();
+              sound.unloadAsync().catch(() => {});
+              if (alarmSoundRef.current === sound) alarmSoundRef.current = null;
+            }
+          });
+        }
       } catch (e) {}
     })();
     const silence = setTimeout(() => {
       Vibration.cancel();
       if (alarmSoundRef.current) alarmSoundRef.current.stopAsync().catch(() => {});
-    }, 120000);
+    }, isAdhan ? 600000 : 120000);
     return () => {
       cancelled = true;
       clearTimeout(silence);
@@ -1226,6 +1273,14 @@ function App() {
   }, [activeAlarm]);
 
   const closeAlarm = async () => {
+    // Stop the bell/adhan right away on confirm, snooze, or close.
+    Vibration.cancel();
+    if (alarmSoundRef.current) {
+      const sound = alarmSoundRef.current;
+      alarmSoundRef.current = null;
+      sound.stopAsync().catch(() => {});
+      sound.unloadAsync().catch(() => {});
+    }
     await AsyncStorage.removeItem(PENDING_ALARM_KEY).catch(() => {});
     if (activeAlarm && activeAlarm.id) {
       await notifee.cancelNotification(activeAlarm.id).catch(() => {});
@@ -1284,7 +1339,7 @@ function App() {
     setShowCountryPicker(false);
     AsyncStorage.setItem('brainbox-country', code).catch(() => {});
   };
-  // Real adhan alerts: (re)schedule today's + tomorrow's five prayers on
+  // Real adhan alerts: (re)schedule a rolling 60-day horizon of prayers on
   // launch, whenever the toggle/country/language changes, and on every
   // return to foreground (so a new day is always covered).
   useEffect(() => {
@@ -2283,11 +2338,9 @@ function App() {
               <Text style={styles.adhanTitle}>{t.adhanTitle}</Text>
               <Text style={styles.adhanPrayerName}>{adhanPrayerName}</Text>
               <Text style={styles.adhanTime}>{alarmTimeLabel}</Text>
-              <Text style={styles.alarmNow}>
-                {activeAlarm && activeAlarm.leadMinutes > 0
-                  ? t.adhanInMinutes(activeAlarm.leadMinutes)
-                  : t.adhanNow}
-              </Text>
+              {activeAlarm && activeAlarm.leadMinutes > 0 ? (
+                <Text style={styles.alarmNow}>{t.adhanInMinutes(activeAlarm.leadMinutes)}</Text>
+              ) : null}
               <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
                 <View style={styles.alarmRoundItem}>
                   <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
@@ -3702,7 +3755,7 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 26, borderBottomRightRadius: 26,
   },
   adhanTitle: { color: GOLD, fontSize: 30, fontWeight: '900', textAlign: 'center', marginTop: 26 },
-  adhanPrayerName: { color: '#FFFFFF', fontSize: 46, fontWeight: '900', textAlign: 'center', lineHeight: 60, marginTop: 2 },
+  adhanPrayerName: { color: '#FFFFFF', fontSize: 54, fontWeight: '900', textAlign: 'center', lineHeight: 68, marginTop: 2 },
   adhanTime: { color: GOLD, fontSize: 40, fontWeight: '900', textAlign: 'center', marginTop: 4 },
 });
 
