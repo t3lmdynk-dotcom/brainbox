@@ -239,7 +239,7 @@ const STRINGS = {
     slogan: 'اتكلم وإحنا نفكّرك',
     daySlogan: 'يومك.. تحت السيطرة',
     setupTitle: 'إعداد التطبيق',
-    setupSub: 'اختار الإعدادات وفعّل الأذونات الأساسية عشان التذكير يوصلك في معاده وبشاشة كاملة.',
+    setupSub: 'اختار إعداداتك وابدأ على طول.',
     micPerm: 'الميكروفون', micPermDesc: 'لازم عشان تسجل مهامك ومواعيدك بصوتك.',
     prayerAlertsLabel: 'تنبيه أوقات الصلاة',
     requiredPerms: 'أذونات أساسية للتشغيل',
@@ -249,7 +249,6 @@ const STRINGS = {
     backgroundPerm: 'التشغيل في الخلفية', backgroundPermDesc: 'استثناء التطبيق من توفير البطارية عشان التذكير ما يتأخرش.',
     permGranted: 'مفعّل ✓', permTapEnable: 'اضغط للتفعيل',
     setupStart: 'ابدأ استخدام BrainBox',
-    setupHint: 'فعّل كل الأذونات الأساسية الأول عشان تكمل.',
     bgStatus: 'التشغيل في الخلفية والشاشة الكاملة',
     bgStatusNote: 'دي إعدادات أساسية لتشغيل التذكير، وحالتها بتتظبط من أول إعداد للتطبيق.',
     loginSub: 'مساعدك الصوتي لتنظيم مهامك ومواعيدك',
@@ -344,7 +343,7 @@ const STRINGS = {
     slogan: 'Speak, and we will remind you',
     daySlogan: 'Your day.. under control',
     setupTitle: 'App Setup',
-    setupSub: 'Choose your options and enable the essential permissions so reminders arrive on time, full-screen.',
+    setupSub: 'Choose your options and get started.',
     micPerm: 'Microphone', micPermDesc: 'Required to record your tasks and appointments by voice.',
     prayerAlertsLabel: 'Prayer time alerts',
     requiredPerms: 'Essential permissions',
@@ -354,7 +353,6 @@ const STRINGS = {
     backgroundPerm: 'Run in background', backgroundPermDesc: 'Exempt the app from battery optimization so reminders are not delayed.',
     permGranted: 'Enabled ✓', permTapEnable: 'Tap to enable',
     setupStart: 'Start using BrainBox',
-    setupHint: 'Enable all essential permissions first to continue.',
     bgStatus: 'Background & full-screen reminders',
     bgStatusNote: 'These are essential reminder settings, configured during first setup.',
     loginSub: 'Your voice assistant for tasks and appointments',
@@ -534,6 +532,7 @@ function App() {
   const [showWelcome, setShowWelcome] = useState(true); // welcome splash on every launch
   const [setupDone, setSetupDone] = useState(null); // null = loading
   const [permStatus, setPermStatus] = useState({ mic: false, notif: false, exact: true, battery: true, fullScreen: false });
+  const mandatoryAutoRequestedRef = useRef(false);
   const welcomeBar = useRef(new Animated.Value(0)).current;
   const [activeAlarm, setActiveAlarm] = useState(null);
   const [showSnoozeOptions, setShowSnoozeOptions] = useState(false);
@@ -719,28 +718,34 @@ function App() {
   const requestExactPerm = async () => {
     try { await notifee.openAlarmPermissionSettings(); } catch (e) {}
   };
-  const requestFullScreenPerm = async () => {
-    // Android 14+ manages this in app settings; no API reports its state,
-    // so visiting the settings step completes this setup item.
-    setPermStatus((prev) => ({ ...prev, fullScreen: true }));
-    try { await Linking.openSettings(); } catch (e) {}
-  };
-  const requestBatteryPerm = async () => {
-    try {
-      if (await notifee.isBatteryOptimizationEnabled()) {
-        await notifee.openBatteryOptimizationSettings();
-      } else {
-        const info = await notifee.getPowerManagerInfo();
-        if (info && info.activity) await notifee.openPowerManagerSettings();
-      }
-    } catch (e) {}
+  // Mandatory reminder system (notifications, exact alarm, full-screen,
+  // background) is NOT a setup option and is never asked about: no prompts,
+  // no messages, no trips to system settings, and Start never waits on it.
+  // Everything that can be enabled from code is enabled silently here
+  // (notification channels; USE_EXACT_ALARM / USE_FULL_SCREEN_INTENT are
+  // declared in the manifest). Where Android itself requires user consent
+  // (e.g. the notification dialog, battery exemption), the app simply
+  // continues and scheduling falls back to the best available alternative
+  // (inexact alarm) instead of stopping the user. The old setup gated
+  // Start on all of these steps, and on some devices the battery/
+  // full-screen steps never report as granted, so the screen hung.
+  const activateReminderSystemSilently = async () => {
+    try { await ensureAlarmChannel(); } catch (e) {}
+    try { await ensureReminderChannel(); } catch (e) {}
+    await refreshPermStatus();
   };
   const finishSetup = async () => {
     await AsyncStorage.setItem('brainbox-setup-v1', new Date().toISOString()).catch(() => {});
     setSetupDone(true);
+    // Automatic, in the background: the system notification dialog is the
+    // one consent Android forces; everything else is already declared in
+    // the manifest or falls back silently. Nothing blocks the app.
+    (async () => {
+      const status = await refreshPermStatus();
+      if (!status.notif) await requestNotifPerm();
+      await activateReminderSystemSilently();
+    })().catch(() => {});
   };
-  const setupReady = permStatus.mic && permStatus.notif && permStatus.exact
-    && permStatus.battery && permStatus.fullScreen;
 
   // Welcome splash: logo + slogan + gold loading bar, ~2.2s on every launch.
   useEffect(() => {
@@ -753,6 +758,11 @@ function App() {
   useEffect(() => {
     if (setupDone) return undefined;
     refreshPermStatus();
+    if (!mandatoryAutoRequestedRef.current) {
+      mandatoryAutoRequestedRef.current = true;
+      // Silent activation only: channels + status, no prompts at all.
+      activateReminderSystemSilently().catch(() => {});
+    }
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') refreshPermStatus();
     });
@@ -1109,10 +1119,10 @@ function App() {
     return welcomeScreen;
   }
 
-  // First run setup: options only (language, theme, prayer alerts) plus the
-  // essential permissions. Background + full-screen reminders are a basic
-  // requirement of installation, not an optional toggle. No terms screen
-  // here; terms live in Settings.
+  // First run setup: 4 options only (language, theme, microphone, prayer
+  // alerts). The mandatory reminder system activates silently from code,
+  // is never shown as an option, never prompts, and never blocks Start.
+  // No terms screen here; terms live in Settings.
   if (!setupDone) {
     const permRow = (icon, title, desc, granted, onPress) => (
       <TouchableOpacity onPress={onPress} disabled={granted}
@@ -1167,6 +1177,9 @@ function App() {
             </TouchableOpacity>
           </View>
 
+          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.micPerm}</Text>
+          {permRow('mic-outline', t.micPerm, t.micPermDesc, permStatus.mic, requestMicPerm)}
+
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.prayer}</Text>
           <TouchableOpacity onPress={() => changePrayerAlerts(!prayerAlerts)}
             style={[styles.card, styles.listCard, { backgroundColor: '#14110A', flexDirection: rowDir }]}>
@@ -1176,20 +1189,8 @@ function App() {
             </Text>
           </TouchableOpacity>
 
-          <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.requiredPerms}</Text>
-          {permRow('mic-outline', t.micPerm, t.micPermDesc, permStatus.mic, requestMicPerm)}
-          {permRow('notifications-outline', t.notifPerm, t.notifPermDesc, permStatus.notif, requestNotifPerm)}
-          {permRow('alarm-outline', t.exactAlarm, t.exactPermDesc, permStatus.exact, requestExactPerm)}
-          {permRow('expand-outline', t.fullScreenAlarm, t.fullScreenPermDesc, permStatus.fullScreen, requestFullScreenPerm)}
-          {permRow('battery-charging-outline', t.backgroundPerm, t.backgroundPermDesc, permStatus.battery, requestBatteryPerm)}
-
-          {!setupReady && (
-            <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 14, textAlign: 'center', marginTop: 12 }}>
-              {t.setupHint}
-            </Text>
-          )}
-          <TouchableOpacity onPress={finishSetup} disabled={!setupReady}
-            style={[styles.goldBtn, { marginTop: 16, opacity: setupReady ? 1 : 0.4 }]}>
+          <TouchableOpacity onPress={finishSetup}
+            style={[styles.goldBtn, { marginTop: 16 }]}>
             <Text style={styles.goldBtnText}>{t.setupStart}</Text>
           </TouchableOpacity>
         </ScrollView>
