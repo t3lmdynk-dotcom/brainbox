@@ -3,7 +3,7 @@
     "name": "BrainBox",
     "slug": "brainbox-cfjou13i1ccmqurszylv",
     "owner": "capslock1110s-team",
-    "version": "2.3.1",
+    "version": "2.5.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "extra": {
@@ -30,7 +30,7 @@
     },
     "android": {
       "package": "com.brainbox.v2",
-      "versionCode": 25,
+      "versionCode": 26,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#070707"
@@ -79,7 +79,8 @@
       ]
     ],
     "icon": "./assets/icon.png",
-    "scheme": "brainbox"
+    "scheme": "brainbox",
+    "newArchEnabled": false
   },
   "react-native-google-mobile-ads": {
     "android_app_id": "ca-app-pub-3940256099942544~3347511713",

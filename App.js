@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
-  ScrollView, Modal, SafeAreaView, StatusBar, ImageBackground, I18nManager, Animated, Dimensions,
+  Alert, StyleSheet, Text, View, TouchableOpacity, TextInput, Image,
+  ScrollView, Modal, StatusBar, ImageBackground, I18nManager, Animated, Dimensions,
   Platform, Vibration, Linking, AppState
 } from 'react-native';
+// Android 15+ draws edge to edge; RN's own SafeAreaView is iOS-only.
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Audio } from 'expo-av';
 import notifee, {
   AndroidImportance, AndroidCategory, AndroidVisibility,
-  TriggerType, AlarmType, EventType,
+  TriggerType, AlarmType, EventType, AndroidNotificationSetting, AuthorizationStatus,
 } from '@notifee/react-native';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import mobileAds, { RewardedAd, RewardedAdEventType, AdEventType, TestIds } from 'react-native-google-mobile-ads';
@@ -24,7 +26,9 @@ import {
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
   sendPasswordResetEmail, GoogleAuthProvider, signInWithCredential
 } from 'firebase/auth';
-import { analyzeCommand as parseCommand } from './commandParser';
+import { analyzeCommand as parseCommand, dateLabel } from './commandParser';
+import { diffTriggers, findConflicts, offsetFromCreation, createAlarmQueue, PREFIX } from './alarmPlan';
+import VoiceConfirmSheet from './VoiceConfirmSheet';
 import { matchContacts, normalizeNameForMatch } from './contactMatch';
 import {
   getFirestore, initializeFirestore, memoryLocalCache, memoryLruGarbageCollector,
@@ -83,9 +87,10 @@ async function createExactTrigger(notification, timestamp) {
 }
 
 // Normal heads-up reminder (used 30 and 5 minutes before the appointment).
-async function scheduleReminderNotification({ title, body, timestamp, data }) {
+async function scheduleReminderNotification({ id, title, body, timestamp, data }) {
   const channelId = await ensureReminderChannel();
   return createExactTrigger({
+    ...(id ? { id } : {}),
     title,
     body,
     data: { type: 'reminder', title, body, time: String(timestamp), ...(data || {}) },
@@ -103,9 +108,10 @@ async function scheduleReminderNotification({ title, body, timestamp, data }) {
 
 // Schedules the at-time alarm: fires at the exact timestamp (never early),
 // plays the alarm sound, vibrates, and launches the app full-screen.
-async function scheduleAlarmNotification({ title, body, timestamp, data }) {
+async function scheduleAlarmNotification({ id, title, body, timestamp, data }) {
   const channelId = await ensureAlarmChannel();
   const notification = {
+    ...(id ? { id } : {}),
     title,
     body,
     data: { type: 'alarm', title, body, time: String(timestamp), ...(data || {}) },
@@ -238,6 +244,7 @@ async function fetchGoogleContacts(accessToken) {
 
 // Absolute date of a stored appointment: createdAt day + dayOffset at time24.
 function appointmentDate(ap) {
+  if (ap && typeof ap.triggerAt === 'number') return new Date(ap.triggerAt);
   const created = ap && ap.createdAt && typeof ap.createdAt.seconds === 'number'
     ? new Date(ap.createdAt.seconds * 1000) : new Date();
   const d = new Date(created.getFullYear(), created.getMonth(), created.getDate());
@@ -315,6 +322,7 @@ notifee.onBackgroundEvent(async ({ type, detail }) => {
         id: n.id,
         type: n.data.type,
         appointmentId: n.data.appointmentId || '',
+        test: n.data.test === '1',
         title: n.data.title || n.title || '',
         body: n.data.body || n.body || '',
         time: Number(n.data.time) || Date.now(),
@@ -496,6 +504,14 @@ const STRINGS = {
     home: 'الرئيسية', appointments: 'مواعيدي', analysis: 'تحليل الأداء',
     account: 'الحساب والباقات', settings: 'الإعدادات', speakNow: 'تحدث الآن',
     summary: (a) => `لديك ${a} مواعيد اليوم`,
+    holdToCancel: 'اضغط مطولًا', editTitle: 'تعديل الميعاد', saveEdit: 'حفظ التعديل', dayWord: 'اليوم', hourWord: 'الساعة', minuteWord: 'الدقيقة',
+    hourHint: 'الساعة بتلف 24 ساعة، خد بالك من صباحًا/مساءً', pastTime: 'الوقت ده فات، اختار وقت جاي.', editFailed: 'التعديل مااتحفظش.',
+    conflict: (x) => `⚠️ قريب من: ${x}`, saveAnyway: 'سجّل برضه',
+    testAlarm: 'جرّب المنبه (بعد دقيقة)', testTitle: 'تجربة المنبه', testHint: 'اقفل الشاشة، المنبه هيرن بعد دقيقة.',
+    healthNotif: 'الإشعارات', healthExact: 'المنبه الدقيق', healthBattery: 'توفير البطارية مش مقيّد التطبيق', healthCheck: 'افحص إعدادات المنبه',
+    healthFailed: 'مقدرناش نظبط المنبه. راجع الإعدادات.',
+    deleteTitle: 'مسح الميعاد', deleteMessage: (x) => `تمسح «${x}»؟ المنبه بتاعه هيتلغي.`, deleteConfirm: 'امسح',
+    choosePeriod: 'اختار: الصبح ولا بالليل؟',
     hint1: 'سجل فكرتك أو نتيجة زيارتك خلال 10 ثوانٍ',
     hint2: 'وسنحوّلها إلى موعد أو متابعة عميل',
     tapRecord: 'اضغط للتسجيل', listening: 'بيسمعك... اضغط للإيقاف',
@@ -617,6 +633,14 @@ const STRINGS = {
     home: 'Home', appointments: 'Appointments', analysis: 'Performance',
     account: 'Account & Plans', settings: 'Settings', speakNow: 'Speak Now',
     summary: (a) => `You have ${a} appointments today`,
+    holdToCancel: 'Press and hold', editTitle: 'Edit appointment', saveEdit: 'Save changes', dayWord: 'Day', hourWord: 'Hour', minuteWord: 'Minute',
+    hourHint: 'Hours run through 24; check AM/PM', pastTime: 'That time has passed.', editFailed: 'The change was not saved.',
+    conflict: (x) => `⚠️ Close to: ${x}`, saveAnyway: 'Save anyway',
+    testAlarm: 'Test alarm (in 1 minute)', testTitle: 'Alarm test', testHint: 'Lock the screen; it rings in one minute.',
+    healthNotif: 'Notifications', healthExact: 'Exact alarms', healthBattery: 'Battery saver not restricting', healthCheck: 'Check alarm settings',
+    healthFailed: 'Could not set the alarm. Check settings.',
+    deleteTitle: 'Delete appointment', deleteMessage: (x) => `Delete "${x}"? Its alarm will be cancelled.`, deleteConfirm: 'Delete',
+    choosePeriod: 'Choose AM or PM',
     hint1: 'Record your idea or visit result in 10 seconds',
     hint2: 'We will turn it into an appointment or client follow-up',
     tapRecord: 'Tap to record', listening: 'Listening... tap to stop',
@@ -738,7 +762,19 @@ function App() {
   const [isDark, setIsDark] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [showDrawer, setShowDrawer] = useState(false);
-  const [appointments, setAppointments] = useState([]);
+  const [storedAppointments, setAppointments] = useState([]);
+  // dayOffset is recomputed against today, so «النهاردة/بكرة» never go stale.
+  const [serverConfirmed, setServerConfirmed] = useState(false);
+  const alarmQueue = useRef(createAlarmQueue()).current;
+  const todayKey = new Date().toDateString();
+  const appointments = React.useMemo(() => {
+    const today = new Date(todayKey).getTime();
+    return storedAppointments.map((ap) => {
+      const when = appointmentDate(ap);
+      const day = new Date(when.getFullYear(), when.getMonth(), when.getDate()).getTime();
+      return { ...ap, triggerAt: when.getTime(), dayOffset: Math.round((day - today) / 86400000) };
+    });
+  }, [storedAppointments, todayKey]);
   const [language, setLanguage] = useState(() => {
     try {
       const locale = Intl.DateTimeFormat().resolvedOptions().locale || '';
@@ -843,6 +879,9 @@ function App() {
   const [permStatus, setPermStatus] = useState({ mic: false });
   const welcomeBar = useRef(new Animated.Value(0)).current;
   const [activeAlarm, setActiveAlarm] = useState(null);
+  const [editing, setEditing] = useState(null); // {ap, title, when, error}
+  const [alarmHealth, setAlarmHealth] = useState(null);
+  const [followUpWarning, setFollowUpWarning] = useState('');
   const [showSnoozeOptions, setShowSnoozeOptions] = useState(false);
   const alarmSoundRef = useRef(null);
   const drawerAnim = useRef(new Animated.Value(0)).current;
@@ -887,6 +926,7 @@ function App() {
       } catch (e) {}
     })();
     const unsub = onAuthStateChanged(auth, (u) => {
+      if (u) alarmQueue.resume();
       setUser(u);
       setAuthReady(true);
     }, () => {
@@ -922,6 +962,7 @@ function App() {
         id: notification.id,
         type: notification.data.type,
         appointmentId: notification.data.appointmentId || '',
+        test: notification.data.test === '1',
         title: notification.data.title || notification.title || '',
         body: notification.data.body || notification.body || '',
         time: Number(notification.data.time) || Date.now(),
@@ -1017,7 +1058,8 @@ function App() {
     }
     await AsyncStorage.removeItem(PENDING_ALARM_KEY).catch(() => {});
     if (activeAlarm && activeAlarm.id) {
-      await notifee.cancelNotification(activeAlarm.id).catch(() => {});
+      // Displayed only: a pending snooze may share this id.
+      await notifee.cancelDisplayedNotification(activeAlarm.id).catch(() => {});
     }
     setShowSnoozeOptions(false);
     setActiveAlarm(null);
@@ -1025,7 +1067,7 @@ function App() {
 
   // تأكيد: close the alarm and mark the appointment confirmed.
   const confirmAlarm = async () => {
-    const confirmedTitle = activeAlarm ? activeAlarm.title : '';
+    const confirmedTitle = activeAlarm && !activeAlarm.test ? activeAlarm.title : '';
     if (activeAlarm && activeAlarm.appointmentId) {
       await updateDoc(doc(db, 'appointments', activeAlarm.appointmentId), {
         confirmed: true,
@@ -1042,13 +1084,19 @@ function App() {
     if (!activeAlarm) return;
     const when = Date.now() + minutes * 60000;
     const d = new Date(when);
+    const alarm = activeAlarm;
+    await closeAlarm();
+    const ap = appointments.find((x) => x.id === alarm.appointmentId);
     await scheduleAlarmNotification({
-      title: `⏰ ${activeAlarm.title}`,
+      id: alarm.appointmentId ? `${PREFIX}${alarm.appointmentId}-snooze` : 'brainbox-test-alarm',
+      title: `⏰ ${alarm.title}`,
       body: t.notifBody(formatTime12(d, language)),
       timestamp: when,
-      data: { title: activeAlarm.title, appointmentId: activeAlarm.appointmentId || '' },
-    }).catch(() => {});
-    await closeAlarm();
+      data: {
+        title: alarm.title, appointmentId: alarm.appointmentId || '',
+        forTime: String(ap ? ap.triggerAt : ''), test: alarm.test ? '1' : '',
+      },
+    }).catch(() => setNotice(t.healthFailed));
   };
 
   // إلغاء: close without confirming.
@@ -1071,9 +1119,9 @@ function App() {
   // Morning summary: reschedule whenever the data it summarizes changes.
   useEffect(() => {
     if (!user) return undefined;
-    const run = () => rescheduleDailySummary({
+    const run = () => alarmQueue.run(() => rescheduleDailySummary({
       enabled: dailySummary && notifsEnabled, appointments, lang: language,
-    }).catch(() => {});
+    }));
     run();
     const sub = AppState.addEventListener('change', (state) => { if (state === 'active') run(); });
     return () => sub.remove();
@@ -1371,8 +1419,136 @@ function App() {
     setFollowUpChoice('tomorrow');
     setFollowUpDateInput('');
     setFollowUpTimeInput(formatTime12('09:00', language));
+    setFollowUpWarning('');
     setFollowUpFor({ title: followUpTitleFor(title) });
   };
+  // One planned item -> Notifee. Fixed ids make re-scheduling idempotent.
+  const scheduleItem = (item) => {
+    const { id, title } = item.appointment;
+    const when = new Date(item.appointment.triggerAt);
+    const label = formatTime12(when, language);
+    const common = {
+      id: item.id, title: `⏰ ${title}`, timestamp: item.at, data: { title, appointmentId: id },
+    };
+    return item.kind === 'at'
+      ? scheduleAlarmNotification({ ...common, body: t.notifBody(label) })
+      : scheduleReminderNotification({ ...common, body: t.reminderBefore(item.mins, label) });
+  };
+
+  // Self-healing: restores missing alarms and removes stale ones.
+  const syncAlarms = () => {
+    alarmQueue.run(async (isStopped) => {
+      const existing = await notifee.getTriggerNotifications();
+      const { cancel, schedule } = diffTriggers(appointments, existing, {
+        enabled: notifsEnabled, mayCancelUnknown: serverConfirmed,
+      });
+      for (const id of cancel) await notifee.cancelTriggerNotification(id).catch(() => {});
+      for (const item of schedule) {
+        if (isStopped()) return;
+        await scheduleItem(item).catch(() => {});
+      }
+    });
+  };
+  useEffect(() => {
+    if (!user) return undefined;
+    syncAlarms();
+    const sub = AppState.addEventListener('change', (state) => { if (state === 'active') syncAlarms(); });
+    return () => sub.remove();
+  }, [user, appointments, serverConfirmed, notifsEnabled, language]);
+
+  const cancelAppointmentAlarms = (id) => Promise.all(['30', '5', 'at', 'snooze']
+    .map((k) => notifee.cancelNotification(`${PREFIX}${id}-${k}`).catch(() => {})));
+  // Sign-out: remove every scheduled and shown notification of this account.
+  const handleSignOut = async () => {
+    await alarmQueue.stop(async () => {
+      await notifee.cancelAllNotifications().catch(() => {});
+      await AsyncStorage.removeItem(PENDING_ALARM_KEY).catch(() => {});
+    });
+    setActiveAlarm(null);
+    setAiPreview(null);
+    setEditing(null);
+    try {
+      await signOut(auth);
+      setAppointments([]);
+    } catch (e) {
+      alarmQueue.resume();
+      syncAlarms();
+    }
+  };
+
+  const confirmDelete = (ap) => Alert.alert(t.deleteTitle, t.deleteMessage(ap.title), [
+    { text: t.cancel, style: 'cancel' },
+    { text: t.deleteConfirm, style: 'destructive', onPress: () => removeAppointment(ap.id) },
+  ]);
+
+  const removeAppointment = (id) => {
+    cancelAppointmentAlarms(id);
+    deleteDoc(doc(db, 'appointments', id)).catch(() => {});
+  };
+
+  // ---- Editing a saved appointment ----
+  const openEdit = (ap) => setEditing({ ap, title: ap.title || '', when: new Date(ap.triggerAt) });
+  const stepEdit = (unit, n) => setEditing((e) => {
+    const d = new Date(e.when);
+    if (unit === 'day') d.setDate(d.getDate() + n);
+    else if (unit === 'hour') d.setHours((d.getHours() + n + 24) % 24);
+    else if (unit === 'minute') d.setMinutes((d.getMinutes() + n + 60) % 60);
+    return { ...e, when: d, error: '' };
+  });
+  const saveEdit = () => {
+    const title = editing.title.trim();
+    const when = new Date(editing.when);
+    when.setSeconds(0, 0);
+    const { ap } = editing;
+    const moved = when.getTime() !== new Date(ap.triggerAt).setSeconds(0, 0);
+    if (!title) { setEditing({ ...editing, error: t.writeTitle }); return; }
+    if (moved && when.getTime() <= Date.now()) { setEditing({ ...editing, error: t.pastTime }); return; }
+    const created = ap.createdAt && ap.createdAt.seconds ? ap.createdAt.seconds * 1000 : Date.now();
+    const time24 = `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+    if (!moved && title === ap.title) { setEditing(null); return; } // nothing changed
+    // The sync effect reschedules once the local snapshot updates.
+    cancelAppointmentAlarms(ap.id);
+    updateDoc(doc(db, 'appointments', ap.id), {
+      title, time24, time: time24, period: when.getHours() < 12 ? 'صباحًا' : 'مساءً',
+      dayOffset: offsetFromCreation(created, when.getTime()), triggerAt: when.getTime(),
+      ...(moved ? { confirmed: false, confirmedAt: serverTimestamp() } : {}),
+    }).catch(() => setNotice(t.editFailed));
+    setEditing(null);
+  };
+
+  const conflictText = (when, excludeId) => {
+    const hits = findConflicts(appointments, when, excludeId);
+    return hits.length
+      ? t.conflict(hits.map((a) => `«${a.title}» ${formatTime12(new Date(a.triggerAt), language)}`).join('، '))
+      : '';
+  };
+
+  // ---- Alarm health check and test ----
+  const checkAlarmHealth = async () => {
+    try {
+      const st = await notifee.getNotificationSettings();
+      const channel = await notifee.getChannel(ALARM_CHANNEL_ID);
+      const battery = await notifee.isBatteryOptimizationEnabled();
+      setAlarmHealth({
+        notif: st.authorizationStatus >= AuthorizationStatus.AUTHORIZED && !(channel && channel.blocked),
+        exact: !st.android || st.android.alarm !== AndroidNotificationSetting.DISABLED,
+        battery: !battery,
+      });
+    } catch (e) { setNotice(t.healthFailed); }
+  };
+  const testAlarm = async () => {
+    await checkAlarmHealth();
+    await ensureAlarmChannel().catch(() => {});
+    const at = Date.now() + 60000;
+    try {
+      await scheduleAlarmNotification({
+        id: 'brainbox-test-alarm', title: `⏰ ${t.testTitle}`, body: t.testHint, timestamp: at,
+        data: { title: t.testTitle, test: '1' },
+      });
+      setNotice(t.testHint);
+    } catch (e) { setNotice(t.healthFailed); }
+  };
+
   // Shared appointment creation (voice/manual save + follow-ups): same
   // Firestore fields as before, reminders 30/5 min before + full-screen
   // alarm at the time. No schema change, so rules stay as they are.
@@ -1386,29 +1562,12 @@ function App() {
     setDoc(apptRef, {
       uid: user.uid, title, time24, time: time24,
       period: trigger.getHours() < 12 ? 'صباحًا' : 'مساءً',
-      location: '', dayOffset, createdAt: serverTimestamp()
+      location: '', dayOffset, triggerAt: trigger.getTime(), createdAt: serverTimestamp()
     }).catch(() => {});
     if (!isOnlineRef.current) setNotice(t.offlineSaved);
-    if (notifsEnabled && trigger.getTime() > Date.now()) {
-      const at = trigger.getTime();
-      const nowMs = Date.now();
-      for (const mins of [30, 5]) {
-        const when = at - mins * 60000;
-        if (when > nowMs) {
-          await scheduleReminderNotification({
-            title: `⏰ ${title}`,
-            body: t.reminderBefore(mins, formatTime12(trigger, language)),
-            timestamp: when,
-            data: { title, appointmentId: apptRef.id },
-          });
-        }
-      }
-      await scheduleAlarmNotification({
-        title: `⏰ ${title}`,
-        body: t.notifBody(formatTime12(trigger, language)),
-        timestamp: at,
-        data: { title, appointmentId: apptRef.id },
-      });
+    if (notifsEnabled) {
+      const ap = { id: apptRef.id, title, triggerAt: trigger.getTime() };
+      for (const item of diffTriggers([ap], [], {}).schedule) await scheduleItem(item).catch(() => {});
     }
     return apptRef.id;
   };
@@ -1441,6 +1600,9 @@ function App() {
     }
     trigger.setHours(hour, minute, 0, 0);
     if (trigger.getTime() <= Date.now()) trigger.setDate(trigger.getDate() + 1);
+    const warning = conflictText(trigger.getTime());
+    if (warning && warning !== followUpWarning) { setFollowUpWarning(warning); return; }
+    setFollowUpWarning('');
     await createAppointment(followUpFor.title, trigger);
     const whenLabel = `${trigger.getDate()}/${trigger.getMonth() + 1} • ${formatTime12(trigger, language)}`;
     setFollowUpFor(null);
@@ -1717,12 +1879,13 @@ function App() {
         setAllUsers(s.docs.map(d => ({ uid: d.id, ...d.data() })));
       }, onListenError);
     }
-    const unsubA = onSnapshot(query(collection(db, 'appointments'), where('uid', '==', user.uid)), (s) => {
+    const unsubA = onSnapshot(query(collection(db, 'appointments'), where('uid', '==', user.uid)), { includeMetadataChanges: true }, (s) => {
       const rows = s.docs.map(plainDoc);
+      if (!s.metadata.fromCache) setServerConfirmed(true);
       setAppointments(rows);
       cacheSave(user.uid, 'appointments', rows);
     }, onListenError);
-    return () => { cancelled = true; unsubUser(); unsubAll(); unsubA(); };
+    return () => { cancelled = true; setServerConfirmed(false); unsubUser(); unsubAll(); unsubA(); };
   }, [user]);
 
   const arabicAuthError = (e) => {
@@ -1853,19 +2016,26 @@ function App() {
     setAiPreview(parsed);
   };
 
+  const previewTrigger = () => {
+    const d = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
+    if ((aiPreview.time24 || '').trim()) {
+      const { hour, minute } = parseTimeInput(aiPreview.time24, d.getHours());
+      d.setHours(hour, minute, 0, 0);
+    }
+    return d;
+  };
+  const previewConflict = aiPreview && !aiPreview.needsPeriod ? conflictText(previewTrigger().getTime()) : '';
+
   const savePreviewItem = async () => {
     if (!aiPreview || !user) return;
     const title = (aiPreview.title || '').trim();
     if (!title) { setNotice(t.writeTitle); return; }
+    if (aiPreview.needsPeriod) { setNotice(t.choosePeriod); return; }
     if (!isVip && credits <= 0) { setNotice(t.noVoiceShort); return; }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     if (!isVip) setDoc(doc(db, 'users', user.uid), { voiceCredits: increment(-1) }, { merge: true }).catch(() => {});
-    const trigger = aiPreview.triggerDate ? new Date(aiPreview.triggerDate) : new Date(Date.now() + 3600000);
-    // Accept both 24-hour (17:30) and 12-hour (5:30 مساءً / 5:30 PM) input.
-    if ((aiPreview.time24 || '').trim()) {
-      const { hour, minute } = parseTimeInput(aiPreview.time24, trigger.getHours());
-      trigger.setHours(hour, minute, 0, 0);
-    }
+    // Accepts 24-hour (17:30) and 12-hour (5:30 مساءً / 5:30 PM) input.
+    const trigger = previewTrigger();
     // Fire exactly at the start of the displayed minute — never early.
     await createAppointment(title, trigger);
     setActiveTab('appointments');
@@ -1889,51 +2059,103 @@ function App() {
   // appointment only, three round buttons (confirm gold large, snooze,
   // cancel), on the shared app background. Fires full-screen over the
   // lock screen (fullScreenAction + showWhenLocked/turnScreenOn).
+  const [alarmClock, alarmPeriod] = alarmTimeLabel.split(' ');
   const alarmModal = (
-    <Modal visible={!!activeAlarm} animationType="fade" onRequestClose={cancelAlarm}>
+    // Back button is ignored on purpose, so an alarm is not dismissed by accident.
+    <Modal visible={!!activeAlarm} animationType="fade" onRequestClose={() => {}}>
       <AppBackground dark style={{ direction: dir }}>
-        <View style={styles.alarmWrap}>
-          <StatusBar barStyle="light-content" />
-          <>
-            <Image source={require('./assets/logo.png')} style={styles.alarmLogo} resizeMode="contain" />
-              <View style={styles.alarmCard}>
-                <Text style={styles.alarmTime}>{alarmTimeLabel}</Text>
-                <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
-                <Text style={styles.alarmNow}>{t.alarmNow}</Text>
+        <StatusBar barStyle="light-content" />
+        <ScrollView contentContainerStyle={[styles.alarmWrap, { flex: 0, flexGrow: 1 }]}>
+          <View style={styles.alarmLogoRing}>
+            <Image source={require('./assets/logo.png')} style={{ width: 96, height: 96 }} resizeMode="contain" />
+          </View>
+          <View style={[styles.alarmCard, styles.alarmCardGlow]}>
+            <View style={{ flexDirection: rowDir, alignItems: 'flex-end' }}>
+              <Text style={styles.alarmTime}>{alarmClock}</Text>
+              <Text style={styles.alarmPeriod}>{alarmPeriod}</Text>
+            </View>
+            <Text style={styles.alarmTitle}>{activeAlarm ? activeAlarm.title : ''}</Text>
+            <Text style={[styles.alarmNow, { color: '#E5DCC8' }]}>{t.alarmNow}</Text>
+            <View style={styles.alarmDivider}>
+              <View style={styles.alarmLine} />
+              <Ionicons name="time-outline" size={22} color={GOLD} />
+              <View style={styles.alarmLine} />
+            </View>
+          </View>
+          {showSnoozeOptions ? (
+            <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
+              {[5, 10, 15, 30].map((n) => (
+                <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
+                  <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : (
+            <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmRoundBtn} accessibilityLabel={t.postponeAlarm}>
+                  <MaterialCommunityIcons name="alarm-snooze" size={32} color={GOLD} />
+                </TouchableOpacity>
+                <Text style={[styles.alarmRoundLabel, { color: '#fff' }]}>{t.postponeAlarm}</Text>
               </View>
-              {showSnoozeOptions ? (
-                <View style={[styles.alarmSnoozeRow, { flexDirection: rowDir }]}>
-                  {[5, 10, 15, 30].map((n) => (
-                    <TouchableOpacity key={n} onPress={() => postponeAlarm(n)} style={styles.alarmSnoozeChip}>
-                      <Text style={styles.alarmSnoozeText}>{t.snoozeMinutes(n)}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              ) : (
-                <View style={[styles.alarmRoundRow, { flexDirection: rowDir }]}>
-                  <View style={styles.alarmRoundItem}>
-                    <TouchableOpacity onPress={() => setShowSnoozeOptions(true)} style={styles.alarmRoundBtn}>
-                      <Ionicons name="time-outline" size={30} color={GOLD} />
-                    </TouchableOpacity>
-                    <Text style={styles.alarmRoundLabel}>{t.postponeAlarm}</Text>
-                  </View>
-                  <View style={styles.alarmRoundItem}>
-                    <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn}>
-                      <Ionicons name="checkmark" size={42} color="#000" />
-                    </TouchableOpacity>
-                    <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
-                  </View>
-                  <View style={styles.alarmRoundItem}>
-                    <TouchableOpacity onPress={cancelAlarm} style={[styles.alarmRoundBtn, styles.alarmRoundCancel]}>
-                      <Ionicons name="close" size={30} color="#EF4444" />
-                    </TouchableOpacity>
-                    <Text style={[styles.alarmRoundLabel, { color: '#EF4444' }]}>{t.cancelAlarm}</Text>
-                  </View>
-                </View>
-              )}
-          </>
-        </View>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onPress={confirmAlarm} style={styles.alarmConfirmBtn} accessibilityLabel={t.confirmAlarm}>
+                  <Ionicons name="checkmark" size={42} color="#000" />
+                </TouchableOpacity>
+                <Text style={[styles.alarmRoundLabel, { color: GOLD }]}>{t.confirmAlarm}</Text>
+              </View>
+              <View style={styles.alarmRoundItem}>
+                <TouchableOpacity onLongPress={cancelAlarm} delayLongPress={900}
+                  style={[styles.alarmRoundBtn, styles.alarmRoundCancel]} accessibilityLabel={t.cancelAlarm}>
+                  <Ionicons name="close" size={30} color="#EF4444" />
+                </TouchableOpacity>
+                <Text style={[styles.alarmRoundLabel, { color: '#fff' }]}>{t.cancelAlarm}</Text>
+                <Text style={styles.alarmHoldHint}>{t.holdToCancel}</Text>
+              </View>
+            </View>
+          )}
+        </ScrollView>
       </AppBackground>
+    </Modal>
+  );
+
+  const stepper = (label, value, unit, n) => (
+    <View style={styles.stepRow}>
+      <TouchableOpacity onPress={() => stepEdit(unit, -n)} style={styles.editStepBtn} accessibilityLabel={`- ${label}`}>
+        <Ionicons name="remove" size={22} color="#000" />
+      </TouchableOpacity>
+      <Text style={{ color: fg, fontWeight: '800', fontSize: 16, flex: 1, textAlign: 'center' }}>{`${label}: ${value}`}</Text>
+      <TouchableOpacity onPress={() => stepEdit(unit, n)} style={styles.editStepBtn} accessibilityLabel={`+ ${label}`}>
+        <Ionicons name="add" size={22} color="#000" />
+      </TouchableOpacity>
+    </View>
+  );
+  const editModal = (
+    <Modal visible={!!editing} transparent animationType="slide" onRequestClose={() => setEditing(null)}>
+      <View style={styles.modalBackdrop}>
+        {editing && (
+          <ScrollView style={{ width: '100%', flexGrow: 0 }} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[styles.card, { backgroundColor: card, padding: 18 }]}>
+            <Text style={{ color: GOLD, fontWeight: '900', fontSize: 18, textAlign: align }}>{t.editTitle}</Text>
+            <TextInput value={editing.title} onChangeText={(v) => setEditing({ ...editing, title: v, error: '' })}
+              style={[styles.input, { color: fg, textAlign: align }]} />
+            {stepper(t.dayWord, `${editing.when.getDate()}/${editing.when.getMonth() + 1}/${editing.when.getFullYear()}`, 'day', 1)}
+            {stepper(t.hourWord, formatTime12(editing.when, language), 'hour', 1)}
+            {stepper(t.minuteWord, String(editing.when.getMinutes()).padStart(2, '0'), 'minute', 5)}
+            <Text style={{ color: muted, textAlign: 'center' }}>{t.hourHint}</Text>
+            {!!conflictText(editing.when.getTime(), editing.ap.id) && (
+              <Text style={styles.conflictText}>{conflictText(editing.when.getTime(), editing.ap.id)}</Text>
+            )}
+            {!!editing.error && <Text style={[styles.conflictText, { color: '#EF4444' }]}>{editing.error}</Text>}
+            <TouchableOpacity onPress={saveEdit} style={[styles.goldBtn, { marginTop: 12 }]}>
+              <Text style={styles.goldBtnText}>{t.saveEdit}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setEditing(null)} style={{ padding: 12, alignItems: 'center' }}>
+              <Text style={{ color: muted, fontWeight: '800' }}>{t.cancel}</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        )}
+      </View>
     </Modal>
   );
 
@@ -1988,11 +2210,12 @@ function App() {
               placeholder={t.followUpDatePh} placeholderTextColor="#7A7264"
               style={[styles.input, { color: fg, textAlign: align, marginTop: 12 }]} />
           )}
+          {!!followUpWarning && <Text style={styles.conflictText}>{followUpWarning}</Text>}
           <TextInput value={followUpTimeInput} onChangeText={setFollowUpTimeInput}
             placeholder={t.followUpTimePh} placeholderTextColor="#7A7264"
             style={[styles.input, { color: fg, textAlign: align, marginTop: 12 }]} />
           <TouchableOpacity onPress={saveFollowUp} style={[styles.goldBtn, { width: '100%', marginTop: 6 }]}>
-            <Text style={styles.goldBtnText}>{t.followUpSave}</Text>
+            <Text style={styles.goldBtnText}>{followUpWarning ? t.saveAnyway : t.followUpSave}</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => setFollowUpFor(null)} style={{ alignItems: 'center', marginTop: 12 }}>
             <Text style={{ color: muted, fontWeight: '800' }}>{t.followUpSkip}</Text>
@@ -2240,7 +2463,7 @@ function App() {
             ))}
             <View style={{ flex: 1 }} />
             <View style={styles.drawerDivider} />
-            <TouchableOpacity style={[styles.drawerItem, { flexDirection: rowDir }]} onPress={() => { setShowDrawer(false); signOut(auth); }}>
+            <TouchableOpacity style={[styles.drawerItem, { flexDirection: rowDir }]} onPress={() => { setShowDrawer(false); handleSignOut(); }}>
               <Ionicons name="log-out-outline" size={22} color="#EF4444" />
               <Text style={[styles.drawerItemText, { color: '#EF4444', flex: 1, textAlign: align }]}>{t.logout}</Text>
             </TouchableOpacity>
@@ -2331,29 +2554,6 @@ function App() {
           {transcript ? <Text style={styles.transcript}>"{transcript}"</Text> : null}
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
-          {aiPreview && (
-            <View style={[styles.card, { backgroundColor: card, width: '100%', marginTop: 16, padding: 14 }]}>
-              <Text style={{ color: GOLD, fontWeight: '900', marginBottom: 8, textAlign: align }}>
-                {`📅 ${t.appointment} ${isRTL ? (aiPreview.dateLabel || '') : ''}`}
-              </Text>
-              <TextInput value={aiPreview.title} onChangeText={(v) => setAiPreview({ ...aiPreview, title: v })}
-                placeholder={t.title} placeholderTextColor="#7A7264"
-                style={[styles.input, { color: fg, textAlign: align }]} />
-              <TextInput value={aiPreview.time24} onChangeText={(v) => setAiPreview({ ...aiPreview, time24: v })}
-                placeholder={t.timePh} placeholderTextColor="#7A7264" keyboardType="numbers-and-punctuation"
-                style={[styles.input, { color: fg, textAlign: 'center' }]} />
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TouchableOpacity onPress={() => { setAiPreview(null); setTranscript(''); }}
-                  style={[styles.goldBtn, { flex: 1, backgroundColor: 'rgba(239,68,68,0.13)' }]}>
-                  <Text style={[styles.goldBtnText, { color: '#EF4444' }]}>{t.cancel}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={savePreviewItem} style={[styles.goldBtn, { flex: 2 }]}>
-                  <Text style={styles.goldBtnText}>{t.confirmSave}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
           <View style={[styles.quickRow, { backgroundColor: card }]}>
             <TextInput value={manualText} onChangeText={setManualText}
               placeholder={t.writeIdea} placeholderTextColor="#7A7264"
@@ -2378,17 +2578,19 @@ function App() {
               .map(ap => (
                 <View key={ap.id} style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 10 }]}>
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <TouchableOpacity onPress={() => deleteDoc(doc(db, 'appointments', ap.id)).catch(() => {})}>
+                    <TouchableOpacity onPress={() => confirmDelete(ap)} hitSlop={12}>
                       <Ionicons name="trash-outline" size={20} color="#EF4444" />
                     </TouchableOpacity>
                     <View style={{ flex: 1, alignItems: isRTL ? 'flex-end' : 'flex-start', marginHorizontal: 10 }}>
                       <Text style={{ color: fg, fontWeight: '800', fontSize: 16 }}>{ap.title}</Text>
                       <Text style={{ color: GOLD, fontWeight: '900', marginTop: 4, fontSize: 14 }}>
-                        ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : t.todayWord} {formatTime12(ap.time24 || ap.time, language)}
+                        ⏰ {ap.dayOffset === 1 ? t.tomorrow : ap.dayOffset === 2 ? t.dayAfter : ap.dayOffset > 2 ? t.inDays(ap.dayOffset) : ap.dayOffset < 0 ? dateLabel(appointmentDate(ap)) : t.todayWord} {formatTime12(ap.time24 || ap.time, language)}
                         {ap.confirmed ? `  •  ${t.confirmedBadge}` : ''}
                       </Text>
                     </View>
-                    <Ionicons name="notifications-outline" size={22} color={GOLD} />
+                    <TouchableOpacity onPress={() => openEdit(ap)} hitSlop={12} accessibilityLabel={t.editTitle}>
+                      <Ionicons name="create-outline" size={23} color={GOLD} />
+                    </TouchableOpacity>
                   </View>
                   {contactButtons(ap.title)}
                 </View>
@@ -2521,6 +2723,27 @@ function App() {
       {activeTab === 'settings' && (
         <ScrollView contentContainerStyle={{ padding: 16 }}>
           <Text style={[styles.screenTitle, { color: fg, textAlign: align }]}>{t.settings}</Text>
+
+          <View style={[styles.card, { backgroundColor: card, padding: 14, marginBottom: 14 }]}>
+            <TouchableOpacity onPress={testAlarm} style={styles.goldBtn}>
+              <Text style={styles.goldBtnText}>{t.testAlarm}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={checkAlarmHealth} style={{ padding: 10, alignItems: 'center' }}>
+              <Text style={{ color: GOLD, fontWeight: '800' }}>{t.healthCheck}</Text>
+            </TouchableOpacity>
+            {alarmHealth && [
+              ['notif', t.healthNotif, () => notifee.openNotificationSettings(ALARM_CHANNEL_ID)],
+              ['exact', t.healthExact, () => notifee.openAlarmPermissionSettings()],
+              ['battery', t.healthBattery, () => notifee.openBatteryOptimizationSettings()],
+            ].map(([key, label, open]) => (
+              <TouchableOpacity key={key} onPress={() => open().catch(() => {})}
+                style={{ flexDirection: rowDir, alignItems: 'center', gap: 10, paddingVertical: 10 }}>
+                <Ionicons name={alarmHealth[key] ? 'checkmark-circle' : 'alert-circle'} size={22}
+                  color={alarmHealth[key] ? '#10B981' : '#EF4444'} />
+                <Text style={{ color: fg, fontWeight: '700', flex: 1, textAlign: align }}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
 
           <Text style={[styles.settingsLabel, { color: GOLD, textAlign: align }]}>{t.appLanguage}</Text>
           <View style={[styles.optionRow, { flexDirection: rowDir }]}>
@@ -2669,6 +2892,51 @@ function App() {
       {alarmModal}
       {dialCodePickerModal}
       {followUpModal}
+      {editModal}
+      <VoiceConfirmSheet visible={!!aiPreview} color={isDark ? '#14110A' : '#FFFFFF'}
+        onCancel={() => { setAiPreview(null); setTranscript(''); }}>
+          {aiPreview && (
+            <View>
+              {!!transcript && <Text style={styles.transcript}>"{transcript}"</Text>}
+              {!!notice && <Text style={styles.notice}>{notice}</Text>}
+              <Text style={{ color: GOLD, fontWeight: '900', marginBottom: 8, textAlign: align }}>
+                {`📅 ${t.appointment} ${isRTL ? (aiPreview.dateLabel || '') : ''}`}
+              </Text>
+              <TextInput value={aiPreview.title} onChangeText={(v) => setAiPreview({ ...aiPreview, title: v })}
+                placeholder={t.title} placeholderTextColor="#7A7264"
+                style={[styles.input, { color: fg, textAlign: align }]} />
+              <TextInput value={aiPreview.time24} onChangeText={(v) => setAiPreview({ ...aiPreview, time24: v })}
+                placeholder={t.timePh} placeholderTextColor="#7A7264" keyboardType="numbers-and-punctuation"
+                style={[styles.input, { color: fg, textAlign: 'center' }]} />
+              {aiPreview.periodOptions && (
+                <View style={{ flexDirection: rowDir, gap: 8, marginBottom: 10 }}>
+                  {aiPreview.periodOptions.map((o, i) => {
+                    const on = !aiPreview.needsPeriod && aiPreview.periodIndex === i;
+                    return (
+                      <TouchableOpacity key={o.label} style={[styles.optionChip, { flex: 1 }, on && styles.optionChipActive]}
+                        onPress={() => { setNotice(''); setAiPreview({ ...aiPreview, needsPeriod: false, periodIndex: i,
+                          triggerDate: o.date, time24: formatTime12(o.date, language), dateLabel: dateLabel(o.date) }); }}>
+                        <Text style={{ color: on ? '#000' : fg, fontWeight: '800', textAlign: 'center' }}>
+                          {isRTL ? o.label : (i === 0 ? 'AM / noon' : 'PM / night')}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+              {!!previewConflict && <Text style={styles.conflictText}>{previewConflict}</Text>}
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity onPress={() => { setAiPreview(null); setTranscript(''); }}
+                  style={[styles.goldBtn, { flex: 1, backgroundColor: 'rgba(239,68,68,0.13)' }]}>
+                  <Text style={[styles.goldBtnText, { color: '#EF4444' }]}>{t.cancel}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={savePreviewItem} style={[styles.goldBtn, { flex: 2 }]}>
+                  <Text style={styles.goldBtnText}>{previewConflict ? t.saveAnyway : t.confirmSave}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+      </VoiceConfirmSheet>
       {contactPickerModal}
 
       {/* Bottom tab bar: الرئيسية، مواعيدي، تحليل الأداء (RTL from the right) */}
@@ -2868,6 +3136,15 @@ const styles = StyleSheet.create({
   },
   recordText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   vipLine: { color: GOLD, fontSize: 13, fontWeight: '800' },
+  alarmLogoRing: { width: 136, height: 136, borderRadius: 68, borderWidth: 2, borderColor: GOLD, alignItems: 'center', justifyContent: 'center', marginBottom: 18 },
+  alarmCardGlow: { alignSelf: 'stretch', alignItems: 'center', borderWidth: 2, borderColor: GOLD, elevation: 8, shadowColor: GOLD },
+  alarmPeriod: { color: GOLD, fontSize: 18, fontWeight: '800', marginHorizontal: 6, marginBottom: 10 },
+  alarmDivider: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', marginTop: 12, gap: 10 },
+  alarmLine: { flex: 1, height: 1, backgroundColor: GOLD, opacity: 0.4 },
+  alarmHoldHint: { color: '#E5DCC8', fontSize: 12, marginTop: 2 },
+  stepRow: { flexDirection: 'row', alignItems: 'center', marginVertical: 6 },
+  editStepBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: GOLD, alignItems: 'center', justifyContent: 'center' },
+  conflictText: { color: '#FBBF24', fontWeight: '800', textAlign: 'center', marginVertical: 8 },
   alarmWrap: {
     flex: 1, alignItems: 'center', justifyContent: 'center',
     paddingHorizontal: 28,
@@ -2931,10 +3208,18 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-export default function Root() {
+function RootContent() {
   return (
     <ErrorBoundary>
       <App />
     </ErrorBoundary>
+  );
+}
+
+export default function Root() {
+  return (
+    <SafeAreaProvider>
+      <RootContent />
+    </SafeAreaProvider>
   );
 }

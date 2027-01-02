@@ -129,7 +129,7 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly([
           'uid', 'title', 'time24', 'time', 'period',
-          'location', 'dayOffset', 'createdAt'
+          'location', 'dayOffset', 'triggerAt', 'createdAt'
         ])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.title is string
@@ -140,14 +140,27 @@ service cloud.firestore {
         && request.resource.data.period is string
         && request.resource.data.location is string
         && request.resource.data.dayOffset is int
+        // Optional so that 2.3.1 clients keep working.
+        && (!('triggerAt' in request.resource.data)
+          || request.resource.data.triggerAt is int)
         && request.resource.data.createdAt is timestamp;
-      // Owner may only mark the appointment confirmed from the alarm screen.
+      // Owner may mark it confirmed (alarm screen) or edit title and time.
       allow update: if signedIn()
         && resource.data.uid == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['confirmed', 'confirmedAt'])
-        && request.resource.data.confirmed is bool
-        && request.resource.data.confirmedAt is timestamp;
+        && ((request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['confirmed', 'confirmedAt'])
+            && request.resource.data.confirmed is bool
+            && request.resource.data.confirmedAt is timestamp)
+          || (request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['title', 'time24', 'time', 'period', 'dayOffset', 'triggerAt', 'confirmed', 'confirmedAt'])
+            && request.resource.data.title is string
+            && request.resource.data.title.size() > 0
+            && request.resource.data.title.size() <= 500
+            && request.resource.data.time24 is string
+            && request.resource.data.time is string
+            && request.resource.data.period is string
+            && request.resource.data.dayOffset is int
+            && request.resource.data.triggerAt is int));
     }
 
     match /{document=**} {
