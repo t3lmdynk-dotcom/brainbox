@@ -6,7 +6,7 @@
 // - Copies assets/alarm.wav (appointment bell) into res/raw so its
 //   notification channel can use it even when the app process is not
 //   running.
-const { withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
+const { withAndroidManifest, withDangerousMod } = require('expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
 
